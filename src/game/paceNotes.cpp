@@ -97,7 +97,7 @@ namespace rally {
 				if (kLast > kFirst * 1.5f) n.mods |= MOD_TIGHTENS;
 				else if (kFirst > kLast * 1.5f) n.mods |= MOD_OPENS;
 			}
-			for (const Vector2& dc : stage.dontCut) {
+			for (const pe::Vec2& dc : stage.dontCut) {
 				int insideSide = n.direction; // inside of a left corner is the left side
 				if (dc.x >= sA - 8 && dc.x <= sB + 8 && (int)dc.y == insideSide) n.mods |= MOD_DONTCUT;
 			}

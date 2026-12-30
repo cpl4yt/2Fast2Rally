@@ -1,4 +1,5 @@
 #pragma once
+#include <pe/platform/input.h>
 #include <string>
 #include <array>
 
@@ -16,7 +17,7 @@ namespace rally {
 	// One analog axis binding (gamepad / wheel).
 	struct AxisBinding {
 		int axis = -1;        // axis index, -1 = unbound
-		int device = -1;      // -1 = raylib gamepad, 0..3 = DirectInput device (wheel, pedals...)
+		int device = -1;      // -1 = gamepad, 0..3 = DirectInput device (wheel, pedals...)
 		bool invert = false;
 		// 0 = centered stick (-1..1), 1 = pedal/trigger that rests at -1,
 		// 2 = pedal that rests at 0 (0..1)
@@ -57,14 +58,14 @@ namespace rally {
 		bool aiCodriverVoice = true;  // navigator: voice plays when notes are called
 
 		// --- Controls ---
-		std::array<int, (int)Action::Count> keys{};     // raylib KeyboardKey
-		std::array<int, (int)Action::Count> keysAlt{};  // secondary key
-		std::array<int, (int)Action::Count> pad{};      // raylib GamepadButton, 0 = unbound
+		std::array<pe::Key, (int)Action::Count> keys{};
+		std::array<pe::Key, (int)Action::Count> keysAlt{};  // secondary key
+		std::array<pe::PadButton, (int)Action::Count> pad{};
 		std::array<int, (int)Action::Count> joy{};      // DirectInput button: (device+1)*1000 + button, 0 = unbound
-		AxisBinding steerAxis{ 0, false, 0 };
-		AxisBinding throttleAxis{ 5, false, 1 };
-		AxisBinding brakeAxis{ 4, false, 1 };
-		AxisBinding clutchAxis{ -1, false, 1 };
+		AxisBinding steerAxis;     // see resetControls()
+		AxisBinding throttleAxis;
+		AxisBinding brakeAxis;
+		AxisBinding clutchAxis;
 		int gamepadIndex = 0;
 		float steerDeadzone = 0.06f;
 		float steerLinearity = 1.3f;   // >1 = softer around center

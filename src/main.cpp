@@ -1,6 +1,4 @@
 #include "game/game.h"
-#include "core/log.h"
-#include "core/crashHandler.h"
 #include <cstring>
 #include <cstdlib>
 #include <string>
@@ -11,6 +9,7 @@
 //   --nettest-host        automated co-op host (AI driver) on 127.0.0.1
 //   --nettest-join        automated co-op navigator joining 127.0.0.1
 //   --stage N --car N --weather N --time N --limit SECONDS --shots PREFIX
+//   --hidden              no window and no sound (with any of the above)
 //   --genstages           regenerate the default stage layouts
 int main(int argc, char** argv) {
 	rally::AutoOptions opts;
@@ -28,6 +27,7 @@ int main(int argc, char** argv) {
 		else if (a == "--htest") opts.hTest = true;
 		else if (a == "--carshots") opts.carShots = true;
 		else if (a == "--gallery") opts.gallery = true;
+		else if (a == "--hidden") opts.hidden = true;
 		else if (a == "--hires") opts.hires = true;
 		else if (a == "--part") { opts.galleryPart = next(0); opts.galleryParts = (i + 1 < argc) ? std::atoi(argv[++i]) : 1; }
 		else if (a == "--genstages") opts.genStages = true;
@@ -43,20 +43,5 @@ int main(int argc, char** argv) {
 		else if (a == "--shots" && i + 1 < argc) opts.shotPrefix = argv[++i];
 	}
 
-	// Automated runs log to their own file so several can run side by side.
-	bool automated = opts.selfTest || opts.menuShot || opts.netHost || opts.netJoin || opts.screens || opts.carShots || opts.gallery || opts.garageShots;
-	rally::log::init(automated ? "logs/" + opts.shotPrefix + ".log" : "logs/rally.log");
-	rally::crash::install();
-
-	rally::Game game;
-	if (!game.init(opts)) {
-		rally::log::error("init failed");
-		rally::log::shutdown();
-		return 1;
-	}
-	game.run();
-	game.shutdown();
-	rally::log::info("clean exit");
-	rally::log::shutdown();
-	return 0;
+	return rally::Game(opts).run();
 }

@@ -1,6 +1,6 @@
 #pragma once
-#include <raylib.h>
-#include <raymath.h>
+#include <pe/math/types.h>
+#include <pe/math/color.h>
 #include <cstdint>
 #include "core/physicsEngine.h"
 #include "core/input.h"
@@ -12,9 +12,9 @@ namespace rally {
 	// simulation every tick, or received over the network on the navigator's
 	// machine - the renderer never looks at the physics directly.
 	struct CarVisual {
-		Vector3 position{ 0, 0, 0 };
-		Quaternion rotation{ 0, 0, 0, 1 };
-		Vector3 velocity{ 0, 0, 0 };
+		pe::Vec3 position{ 0, 0, 0 };
+		pe::Quat rotation{ 1, 0, 0, 0 };
+		pe::Vec3 velocity{ 0, 0, 0 };
 		float steerAngle = 0.0f;        // radians, front wheels
 		float steerInput = 0.0f;        // -1..1 (for the steering wheel)
 		float wheelOffset[4]{};         // wheel centre offset below its mount (m)
@@ -36,11 +36,11 @@ namespace rally {
 
 	// Wheel indices: 0 FL, 1 FR, 2 RL, 3 RR.
 	struct Wheel {
-		Vector3 mountLocal{};
+		pe::Vec3 mountLocal{};
 		bool front = false, left = false;
 		float compression = 0.0f, prevCompression = 0.0f;
 		bool contact = false;
-		Vector3 contactPoint{}, contactNormal{ 0, 1, 0 };
+		pe::Vec3 contactPoint{}, contactNormal{ 0, 1, 0 };
 		float load = 0.0f;              // N
 		Surface surface = Surface::Gravel;
 		float slipAngle = 0.0f;
@@ -86,7 +86,7 @@ namespace rally {
 
 	class Vehicle {
 	public:
-		void init(PhysicsEngine& physics, const CarSpec& spec, Vector3 pos, float yaw);
+		void init(PhysicsEngine& physics, const CarSpec& spec, pe::Vec3 pos, float yaw);
 		void destroy();
 		// Swap spec in place (tuning hot-reload) keeping position/velocity.
 		void applySpec(const CarSpec& spec);
@@ -97,16 +97,16 @@ namespace rally {
 		// After PhysicsEngine::step(): impact detection, damage, visual state.
 		void postStep(float dt);
 
-		void resetTo(Vector3 pos, float yaw);
+		void resetTo(pe::Vec3 pos, float yaw);
 
 		// --- State ---
 		const CarSpec& spec() const { return spec_; }
-		Vector3 position() const;
-		Quaternion rotation() const;
-		Vector3 velocity() const;
-		Vector3 forward() const;
-		Vector3 up() const;
-		Vector3 right() const;
+		pe::Vec3 position() const;
+		pe::Quat rotation() const;
+		pe::Vec3 velocity() const;
+		pe::Vec3 forward() const;
+		pe::Vec3 up() const;
+		pe::Vec3 right() const;
 		float speed() const;            // signed forward speed m/s
 		float rpm() const { return rpm_; }
 		int gear() const { return gear_; }
@@ -123,7 +123,7 @@ namespace rally {
 		float dirt = 0.0f;
 		uint8_t lightsBroken = 0;
 		float lastImpact = 0.0f;        // m/s of the last significant hit (consumed by game)
-		Vector3 lastImpactLocal{};      // its velocity change in car space (+z forward, +x left)
+		pe::Vec3 lastImpactLocal{};      // its velocity change in car space (+z forward, +x left)
 		int impactCount = 0;
 		MechState mech;                 // part condition effects (career)
 		VehicleTelemetry& telemetryMut() { return tele_; }
@@ -168,7 +168,7 @@ namespace rally {
 		float prevThrottle_ = 0.0f;
 		float throttle_ = 0.0f;
 		float clutchSlip_ = 0.0f;
-		Vector3 prevVelocity_{};
+		pe::Vec3 prevVelocity_{};
 		VehicleTelemetry tele_;
 		CarVisual visual_;
 		float spinAngle_[4]{};
@@ -186,9 +186,9 @@ namespace rally {
 	};
 
 	// Quaternion helpers used across game code.
-	inline Vector3 rotateVec(Quaternion q, Vector3 v) { return Vector3RotateByQuaternion(v, q); }
-	inline float yawOf(Quaternion q) {
-		Vector3 f = rotateVec(q, { 0, 0, 1 });
+	inline pe::Vec3 rotateVec(pe::Quat q, pe::Vec3 v) { return q * v; }
+	inline float yawOf(pe::Quat q) {
+		pe::Vec3 f = rotateVec(q, { 0, 0, 1 });
 		return atan2f(f.x, f.z);
 	}
 }

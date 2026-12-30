@@ -1,50 +1,54 @@
 #include "game/game.h"
+#include "core/app.h"
 #include "core/input.h"
 #include "core/ui.h"
+#include "core/audio.h"
 #include "core/log.h"
-#include "core/forceFeedback.h"
-#include "core/joystick.h"
-#include <raymath.h>
-#include <rlgl.h>
+#include <pe/input/forceFeedback.h>
+#include <pe/input/joystick.h>
 #include <cmath>
 #include <cstdio>
 #include <algorithm>
 
 namespace rally {
+	namespace joy = pe::joy;
+	namespace ffb = pe::ffb;
+
 	namespace {
-		const char* keyName(int k) {
+		const char* keyName(pe::Key k) {
 			static char buf[16];
-			if (k <= 0) return "-";
-			if (k >= KEY_A && k <= KEY_Z) { buf[0] = (char)k; buf[1] = 0; return buf; }
-			if (k >= KEY_ZERO && k <= KEY_NINE) { buf[0] = (char)k; buf[1] = 0; return buf; }
-			if (k >= KEY_F1 && k <= KEY_F12) { std::snprintf(buf, sizeof buf, "F%d", k - KEY_F1 + 1); return buf; }
+			if (k == pe::Key::None) return "-";
+			if (k >= pe::Key::A && k <= pe::Key::Z) { std::snprintf(buf, sizeof buf, "%c", 'A' + (int)k - (int)pe::Key::A); return buf; }
+			if (k == pe::Key::Num0) return "0";
+			if (k >= pe::Key::Num1 && k <= pe::Key::Num9) { std::snprintf(buf, sizeof buf, "%d", (int)k - (int)pe::Key::Num1 + 1); return buf; }
+			if (k >= pe::Key::F1 && k <= pe::Key::F12) { std::snprintf(buf, sizeof buf, "F%d", (int)k - (int)pe::Key::F1 + 1); return buf; }
 			switch (k) {
-			case KEY_SPACE: return "Space"; case KEY_ESCAPE: return "Esc"; case KEY_ENTER: return "Enter";
-			case KEY_TAB: return "Tab"; case KEY_BACKSPACE: return "Backspace"; case KEY_UP: return "Up";
-			case KEY_DOWN: return "Down"; case KEY_LEFT: return "Left"; case KEY_RIGHT: return "Right";
-			case KEY_LEFT_SHIFT: return "LShift"; case KEY_RIGHT_SHIFT: return "RShift";
-			case KEY_LEFT_CONTROL: return "LCtrl"; case KEY_RIGHT_CONTROL: return "RCtrl";
-			case KEY_LEFT_ALT: return "LAlt"; case KEY_RIGHT_ALT: return "RAlt";
-			case KEY_COMMA: return ","; case KEY_PERIOD: return "."; case KEY_SLASH: return "/";
-			case KEY_SEMICOLON: return ";"; case KEY_APOSTROPHE: return "'"; case KEY_MINUS: return "-";
-			case KEY_EQUAL: return "="; case KEY_LEFT_BRACKET: return "["; case KEY_RIGHT_BRACKET: return "]";
-			case KEY_BACKSLASH: return "\\"; case KEY_GRAVE: return "`";
-			default: std::snprintf(buf, sizeof buf, "Key %d", k); return buf;
+			case pe::Key::Space: return "Space"; case pe::Key::Escape: return "Esc"; case pe::Key::Enter: return "Enter";
+			case pe::Key::Tab: return "Tab"; case pe::Key::Backspace: return "Backspace"; case pe::Key::Up: return "Up";
+			case pe::Key::Down: return "Down"; case pe::Key::Left: return "Left"; case pe::Key::Right: return "Right";
+			case pe::Key::LeftShift: return "LShift"; case pe::Key::RightShift: return "RShift";
+			case pe::Key::LeftCtrl: return "LCtrl"; case pe::Key::RightCtrl: return "RCtrl";
+			case pe::Key::LeftAlt: return "LAlt"; case pe::Key::RightAlt: return "RAlt";
+			case pe::Key::Comma: return ","; case pe::Key::Period: return "."; case pe::Key::Slash: return "/";
+			case pe::Key::Semicolon: return ";"; case pe::Key::Apostrophe: return "'"; case pe::Key::Minus: return "-";
+			case pe::Key::Equals: return "="; case pe::Key::LeftBracket: return "["; case pe::Key::RightBracket: return "]";
+			case pe::Key::Backslash: return "\\"; case pe::Key::Grave: return "`";
+			default: std::snprintf(buf, sizeof buf, "Key %d", (int)k); return buf;
 			}
 		}
-		const char* padName(int b) {
+		const char* padName(pe::PadButton b) {
 			switch (b) {
-			case 0: return "-";
-			case GAMEPAD_BUTTON_LEFT_FACE_UP: return "D-Up"; case GAMEPAD_BUTTON_LEFT_FACE_RIGHT: return "D-Right";
-			case GAMEPAD_BUTTON_LEFT_FACE_DOWN: return "D-Down"; case GAMEPAD_BUTTON_LEFT_FACE_LEFT: return "D-Left";
-			case GAMEPAD_BUTTON_RIGHT_FACE_UP: return "Y / Tri"; case GAMEPAD_BUTTON_RIGHT_FACE_RIGHT: return "B / Circle";
-			case GAMEPAD_BUTTON_RIGHT_FACE_DOWN: return "A / Cross"; case GAMEPAD_BUTTON_RIGHT_FACE_LEFT: return "X / Square";
-			case GAMEPAD_BUTTON_LEFT_TRIGGER_1: return "LB"; case GAMEPAD_BUTTON_LEFT_TRIGGER_2: return "LT";
-			case GAMEPAD_BUTTON_RIGHT_TRIGGER_1: return "RB"; case GAMEPAD_BUTTON_RIGHT_TRIGGER_2: return "RT";
-			case GAMEPAD_BUTTON_MIDDLE_LEFT: return "Back"; case GAMEPAD_BUTTON_MIDDLE: return "Guide";
-			case GAMEPAD_BUTTON_MIDDLE_RIGHT: return "Start"; case GAMEPAD_BUTTON_LEFT_THUMB: return "LS";
-			case GAMEPAD_BUTTON_RIGHT_THUMB: return "RS";
-			default: { static char b2[16]; std::snprintf(b2, sizeof b2, "Btn %d", b); return b2; }
+			case pe::PadButton::None: return "-";
+			case pe::PadButton::DpadUp: return "D-Up"; case pe::PadButton::DpadRight: return "D-Right";
+			case pe::PadButton::DpadDown: return "D-Down"; case pe::PadButton::DpadLeft: return "D-Left";
+			case pe::PadButton::North: return "Y / Tri"; case pe::PadButton::East: return "B / Circle";
+			case pe::PadButton::South: return "A / Cross"; case pe::PadButton::West: return "X / Square";
+			case pe::PadButton::LeftShoulder: return "LB"; case pe::PadButton::LeftTrigger: return "LT";
+			case pe::PadButton::RightShoulder: return "RB"; case pe::PadButton::RightTrigger: return "RT";
+			case pe::PadButton::Back: return "Back"; case pe::PadButton::Guide: return "Guide";
+			case pe::PadButton::Start: return "Start"; case pe::PadButton::LeftStick: return "LS";
+			case pe::PadButton::RightStick: return "RS";
+			default: { static char b2[16]; std::snprintf(b2, sizeof b2, "Btn %d", (int)b); return b2; }
 			}
 		}
 		std::string axisName(const AxisBinding& a) {
@@ -62,61 +66,58 @@ namespace rally {
 	// Background: the selected car on a turntable.
 	// ------------------------------------------------------------------
 	void Game::drawMenuBackground(float dt) {
-		static Mesh ground{};
-		if (ground.vertexCount == 0) ground = GenMeshPlane(80, 80, 1, 1);
+		if (!menuGround_) menuGround_.upload(pe::MeshData::plane(80, 80));
 		menuSpin_ += dt * 0.25f;
 		Environment env = makeEnvironment("forest", Weather::Clear, TimeOfDay::Dusk);
 		env.fogDensity = 0.012f;
 		env.lampIntensity = 1.0f;
 		world_.setEnvironment(env);
 
-		Camera3D cam{};
+		pe::Camera cam{};
 		float r = 7.2f;
 		cam.position = { std::sin(menuSpin_) * r, 2.1f, std::cos(menuSpin_) * r };
 		cam.target = { 0, 0.55f, 0 };
 		cam.up = { 0, 1, 0 };
-		cam.fovy = 40;
-		cam.projection = CAMERA_PERSPECTIVE;
+		cam.fovY = 40;
 		// Shift the car to the right of the screen so menus sit on the left.
-		Vector3 fwd = Vector3Normalize(Vector3Subtract(cam.target, cam.position));
-		Vector3 right = Vector3CrossProduct(fwd, { 0, 1, 0 });
-		cam.position = Vector3Subtract(cam.position, Vector3Scale(right, 2.6f));
-		cam.target = Vector3Subtract(cam.target, Vector3Scale(right, 2.6f));
+		pe::Vec3 fwd = maths::unit(cam.target - cam.position);
+		pe::Vec3 right = glm::cross(fwd, pe::Vec3{ 0, 1, 0 });
+		cam.position = cam.position - right * 2.6f;
+		cam.target = cam.target - right * 2.6f;
 
 		menuVisual_ = CarVisual{};
 		menuVisual_.position = { 0, menuCarRender_.spec().wheelRadius + menuCarRender_.spec().restLength - menuCarRender_.spec().mountY - 0.06f, 0 };
-		menuVisual_.rotation = QuaternionIdentity();
+		menuVisual_.rotation = pe::Quat(1.0f, 0.0f, 0.0f, 0.0f);
 		for (int i = 0; i < 4; ++i) menuVisual_.wheelOffset[i] = menuCarRender_.spec().restLength - 0.06f;
 		menuVisual_.dirt = 0.15f;
 		menuVisual_.steerAngle = 0.25f;
 		menuVisual_.steerInput = 0.4f;
 
-		Vector3 lampPos = { 0, 0.6f, 2.4f };
-		world_.beginFrame(cam, lampPos, Vector3Normalize({ 0, -0.1f, 1 }), true, 1.0f);
+		pe::Vec3 lampPos = { 0, 0.6f, 2.4f };
+		world_.beginFrame(cam, lampPos, maths::unit(pe::Vec3{ 0, -0.1f, 1 }), true, 1.0f);
 		world_.drawSky(cam);
-		BeginMode3D(cam);
-		Material& m = world_.colorMaterial();
-		m.maps[MATERIAL_MAP_DIFFUSE].texture = world_.whiteTexture();
-		m.maps[MATERIAL_MAP_DIFFUSE].color = Color{ 120, 100, 80, 255 };
-		DrawMesh(ground, m, MatrixIdentity());
+		begin3D(cam);
+		pe::Material& m = world_.colorMaterial();
+		m.texture = &world_.whiteTexture();
+		m.color = pe::Color{ 120, 100, 80, 255 };
+		renderer().draw(menuGround_, pe::Mat4(1.0f), m);
 		menuCarRender_.draw(world_, menuVisual_, dt, true, CarView::Exterior);
-		EndMode3D();
 		// Darken the left side for menu legibility.
-		int W = GetScreenWidth(), H = GetScreenHeight();
-		DrawRectangleGradientH(0, 0, (int)(W * 0.62f), H, Color{ 10, 11, 14, 235 }, Color{ 10, 11, 14, 0 });
+		const pe::Vec2 screen = pe::ui::screenSize();
+		shapes::gradientH({ 0, 0, screen.x * 0.62f, screen.y }, pe::Color{ 10, 11, 14, 235 }, pe::Color{ 10, 11, 14, 0 });
 	}
 
 	// ------------------------------------------------------------------
 	void Game::screenMainMenu() {
 		float s = ui::s();
-		int H = GetScreenHeight();
+		int H = pe::ui::screenSize().y;
 		float x = 90 * s, y = H * 0.12f;
-		if (logo_.id) {
+		if (logo_) {
 			// Logo (res/logo.png): fit into a 270x270 box at the top left.
 			y = H * 0.03f;
-			float sc = std::min(460 * s / logo_.width, 270 * s / logo_.height);
-			DrawTextureEx(logo_, { x + 95 * s, y }, 0.0f, sc, WHITE);
-			y += logo_.height * sc + 6 * s;
+			float sc = std::min(460 * s / logo_.width(), 270 * s / logo_.height());
+			pe::ui::canvas().image(logo_, { x + 95 * s, y, logo_.width() * sc, logo_.height() * sc });
+			y += logo_.height() * sc + 6 * s;
 			ui::text("Co-op rally: one drives, one navigates.", x + 6 * s, y, 28 * s, ui::kText);
 			y += 46 * s;
 		}
@@ -143,13 +144,13 @@ namespace rally {
 		if (ui::button({ x, y, bw * 0.49f, bh }, "How to Play")) openScreen(Screen::HowToPlay);
 		if (ui::button({ x + bw * 0.51f, y, bw * 0.49f, bh }, "Credits")) openScreen(Screen::Credits);
 		y += bh + gap;
-		if (ui::button({ x, y, bw, bh }, "Quit")) quit_ = true;
-		ui::text(std::string("v") + RALLY_VERSION + "  |  F11 fullscreen", x, H - 50 * s, 20 * s, ui::kTextDim);
+		if (ui::button({ x, y, bw, bh }, "Quit")) quit();
+		ui::text(std::string("v") + PE_GAME_VERSION + "  |  F11 fullscreen", x, H - 50 * s, 20 * s, ui::kTextDim);
 	}
 
 	void Game::screenSoloSetup() {
 		float s = ui::s();
-		int H = GetScreenHeight();
+		int H = pe::ui::screenSize().y;
 		float x = 90 * s, y = H * 0.1f, w = 640 * s, h = 56 * s, g = 12 * s;
 		ui::text("SOLO", x, y, 70 * s, ui::kAccent, ui::Left, true);
 		y += 100 * s;
@@ -201,7 +202,7 @@ namespace rally {
 
 	void Game::screenHostMenu() {
 		float s = ui::s();
-		int H = GetScreenHeight();
+		int H = pe::ui::screenSize().y;
 		float x = 90 * s, y = H * 0.12f, w = 640 * s, h = 56 * s, g = 12 * s;
 		ui::text("HOST CO-OP", x, y, 70 * s, ui::kAccent, ui::Left, true);
 		y += 100 * s;
@@ -235,7 +236,7 @@ namespace rally {
 
 	void Game::screenJoinMenu() {
 		float s = ui::s();
-		int H = GetScreenHeight();
+		int H = pe::ui::screenSize().y;
 		float x = 90 * s, y = H * 0.12f, w = 640 * s, h = 56 * s, g = 12 * s;
 		ui::text("JOIN CO-OP", x, y, 70 * s, ui::kAccent, ui::Left, true);
 		y += 100 * s;
@@ -244,7 +245,7 @@ namespace rally {
 		ui::textField({ x, y, w, h }, "UDP port", portText_, 5); y += h + g * 2;
 		bool connecting = session_.active() && !session_.partnerConnected();
 		if (connecting) {
-			connectTimer_ += GetFrameTime();
+			connectTimer_ += frameDt_;
 			if (connectTimer_ > 10.0f) { session_.stop(); joinStatus_ = "No answer from host. Check the address, port and firewall."; }
 		}
 		if (ui::button({ x, y, w * 0.6f, 66 * s }, connecting ? "Connecting..." : "Join", !connecting)) {
@@ -277,7 +278,7 @@ namespace rally {
 
 	void Game::screenLobby() {
 		float s = ui::s();
-		int H = GetScreenHeight();
+		int H = pe::ui::screenSize().y;
 		bool host = session_.isHost();
 		float x = 90 * s, y = H * 0.08f, w = 680 * s, h = 54 * s, g = 10 * s;
 		ui::text("CO-OP LOBBY", x, y, 70 * s, ui::kAccent, ui::Left, true);
@@ -373,17 +374,17 @@ namespace rally {
 	void Game::screenSettings() {
 		Settings& cfg = settings();
 		float s = ui::s();
-		int H = GetScreenHeight();
+		int H = pe::ui::screenSize().y;
 		float x = 70 * s, y = H * 0.06f, w = 760 * s, h = 46 * s, g = 8 * s;
-		DrawRectangle(0, 0, GetScreenWidth(), H, Color{ 10, 11, 14, 190 });
+		pe::ui::canvas().rect({ 0, 0, pe::ui::screenSize().x, (float)H }, pe::Color{ 10, 11, 14, 190 });
 		ui::text("SETTINGS", x, y, 64 * s, ui::kAccent, ui::Left, true);
 		y += 86 * s;
 		const char* tabs[] = { "Graphics", "Audio", "Controls", "Gameplay" };
 		float tw = (w - 30 * s) / 4;
 		for (int i = 0; i < 4; ++i) {
-			Rectangle r = { x + i * (tw + 10 * s), y, tw, h };
+			pe::Rect r = { x + i * (tw + 10 * s), y, tw, h };
 			if (ui::button(r, tabs[i])) { settingsTab_ = i; rebindAction_ = -1; }
-			if (settingsTab_ == i) DrawRectangle((int)r.x, (int)(r.y + r.height - 4 * s), (int)r.width, (int)(4 * s), ui::kAccent);
+			if (settingsTab_ == i) pe::ui::canvas().rect(shapes::pixels(r.x, r.y + r.height - 4 * s, r.width, 4 * s), ui::kAccent);
 		}
 		y += h + 20 * s;
 
@@ -409,7 +410,7 @@ namespace rally {
 			break;
 		}
 		case 1: {
-			if (ui::slider({ x, y, w, h }, "Master volume", cfg.masterVolume, 0, 1)) SetMasterVolume(cfg.masterVolume);
+			if (ui::slider({ x, y, w, h }, "Master volume", cfg.masterVolume, 0, 1)) audio::setMaster(cfg.masterVolume);
 			y += h + g;
 			ui::slider({ x, y, w, h }, "Engine", cfg.engineVolume, 0, 1); y += h + g;
 			ui::slider({ x, y, w, h }, "Effects (surface, wind, impacts)", cfg.effectsVolume, 0, 1); y += h + g;
@@ -429,21 +430,21 @@ namespace rally {
 						*target = b;
 						rebindAction_ = -1;
 					}
-					if (IsKeyPressed(KEY_ESCAPE)) rebindAction_ = -1;
+					if (inputs().pressed(pe::Key::Escape)) rebindAction_ = -1;
 				}
 				else if (rebindKind_ == 2) {
-					// Gamepad button (raylib) or any wheel/shifter button (DirectInput).
-					int b = input::pollAnyPadButton();
+					// Gamepad button or any wheel/shifter button (DirectInput).
+					pe::PadButton b = input::pollAnyPadButton();
 					int jb = input::pollAnyJoyButton();
-					if (b > 0) { cfg.pad[rebindAction_] = b; cfg.joy[rebindAction_] = 0; rebindAction_ = -1; }
-					else if (jb > 0) { cfg.joy[rebindAction_] = jb; cfg.pad[rebindAction_] = 0; rebindAction_ = -1; }
-					else if (IsKeyPressed(KEY_DELETE)) { cfg.pad[rebindAction_] = 0; cfg.joy[rebindAction_] = 0; rebindAction_ = -1; }
-					else if (IsKeyPressed(KEY_ESCAPE)) rebindAction_ = -1;
+					if (b != pe::PadButton::None) { cfg.pad[rebindAction_] = b; cfg.joy[rebindAction_] = 0; rebindAction_ = -1; }
+					else if (jb > 0) { cfg.joy[rebindAction_] = jb; cfg.pad[rebindAction_] = pe::PadButton::None; rebindAction_ = -1; }
+					else if (inputs().pressed(pe::Key::Delete)) { cfg.pad[rebindAction_] = pe::PadButton::None; cfg.joy[rebindAction_] = 0; rebindAction_ = -1; }
+					else if (inputs().pressed(pe::Key::Escape)) rebindAction_ = -1;
 				}
 				else {
-					int k = input::pollAnyKey();
-					if (k > 0) {
-						if (k == KEY_DELETE) k = 0;
+					pe::Key k = input::pollAnyKey();
+					if (k != pe::Key::None) {
+						if (k == pe::Key::Delete) k = pe::Key::None;
 						(rebindKind_ == 0 ? cfg.keys : cfg.keysAlt)[rebindAction_] = k;
 						rebindAction_ = -1;
 					}
@@ -459,7 +460,7 @@ namespace rally {
 			for (int a = 0; a < (int)Action::Count; ++a) {
 				ui::text(actionName((Action)a), x, y + 6 * s, 21 * s, ui::kText);
 				for (int kind = 0; kind < 3; ++kind) {
-					Rectangle r = { c1 + kind * (cw + 6 * s), y, cw, rowH - 4 * s };
+					pe::Rect r = { c1 + kind * (cw + 6 * s), y, cw, rowH - 4 * s };
 					bool waiting = rebindAction_ == a && rebindKind_ == kind;
 					std::string label = waiting ? "press..." : kind == 0 ? keyName(cfg.keys[a]) : kind == 1 ? keyName(cfg.keysAlt[a]) : (cfg.joy[a] > 0 ? input::joyButtonName(cfg.joy[a]) : padName(cfg.pad[a]));
 					if (ui::button(r, label)) { rebindAction_ = a; rebindKind_ = kind; }
@@ -468,15 +469,14 @@ namespace rally {
 			}
 			// --- Right column: gamepad / wheel ---
 			float x2 = x + w + 50 * s;
-			float w2 = std::min(w, GetScreenWidth() - x2 - 40 * s);
+			float w2 = std::min(w, pe::ui::screenSize().x - x2 - 40 * s);
 			float y2 = H * 0.06f + 86 * s + h + 20 * s;
 			float c2 = x2 + w2 * 0.36f, cw2 = w2 * 0.2f;
-			std::string pad = IsGamepadAvailable(cfg.gamepadIndex) ? std::string("Gamepad: ") + GetGamepadName(cfg.gamepadIndex) : "Gamepad: none";
+			std::string pad = inputs().padConnected() ? "Gamepad: connected" : "Gamepad: none";
 			ui::text(pad, x2, y2, 20 * s, ui::kTextDim); y2 += 26 * s;
 			for (int d = 0; d < joy::deviceCount(); ++d) { ui::text("Dev" + std::to_string(d + 1) + ": " + joy::deviceName(d), x2, y2, 18 * s, ui::kTextDim); y2 += 22 * s; }
 			if (joy::deviceCount() == 0) { ui::text("No wheels / pedals / shifters found (plug in, then restart)", x2, y2, 18 * s, ui::kTextDim); y2 += 22 * s; }
 			y2 += 4 * s;
-			ui::choice({ x2, y2, w2, h * 0.85f }, "Controller slot", cfg.gamepadIndex, { "1", "2", "3", "4" }); y2 += h;
 			const char* axisLabels[] = { "Steering axis", "Throttle axis", "Brake axis", "Clutch axis" };
 			AxisBinding* axes[] = { &cfg.steerAxis, &cfg.throttleAxis, &cfg.brakeAxis, &cfg.clutchAxis };
 			for (int i = 0; i < 4; ++i) {
@@ -527,7 +527,7 @@ namespace rally {
 
 	void Game::screenLeaderboard() {
 		float s = ui::s();
-		int H = GetScreenHeight();
+		int H = pe::ui::screenSize().y;
 		float x = 90 * s, y = H * 0.08f, w = 1000 * s;
 		ui::text("LEADERBOARDS", x, y, 70 * s, ui::kAccent, ui::Left, true);
 		y += 100 * s;
@@ -546,7 +546,7 @@ namespace rally {
 			if (top.empty()) ui::text("No times yet - go set one!", x, y, 26 * s, ui::kText);
 			for (size_t i = 0; i < top.size(); ++i) {
 				const RunRecord& r = top[i];
-				Color c = i == 0 ? ui::kAccent : ui::kText;
+				pe::Color c = i == 0 ? ui::kAccent : ui::kText;
 				ui::text(std::to_string(i + 1), x + cols[0] * s, y, 26 * s, c);
 				ui::text(ui::formatTime(r.time) + (r.penalties > 0 ? "*" : ""), x + cols[1] * s, y, 26 * s, c);
 				ui::text(r.driver, x + cols[2] * s, y, 24 * s, ui::kText);
@@ -563,8 +563,8 @@ namespace rally {
 	// ------------------------------------------------------------------
 	void Game::screenHowToPlay() {
 		float s = ui::s();
-		int W = GetScreenWidth(), H = GetScreenHeight();
-		DrawRectangle(0, 0, W, H, Color{ 10, 11, 14, 200 });
+		int W = pe::ui::screenSize().x, H = pe::ui::screenSize().y;
+		pe::ui::canvas().rect({ 0, 0, (float)W, (float)H }, pe::Color{ 10, 11, 14, 200 });
 		float x = 70 * s, y = 40 * s;
 		ui::text("HOW TO PLAY", x, y, 64 * s, ui::kAccent, ui::Left, true);
 		y += 84 * s;
@@ -572,7 +572,7 @@ namespace rally {
 		float lx = x, rx = W * 0.5f + 20 * s;
 		float ly = y, ry = y;
 		auto head = [&](float cx, float& cy, const char* t) { ui::text(t, cx, cy, 30 * s, ui::kAccent); cy += 40 * s; };
-		auto line = [&](float cx, float& cy, const std::string& t, Color c = ui::kText) { ui::text(t, cx, cy, 22 * s, c); cy += 30 * s; };
+		auto line = [&](float cx, float& cy, const std::string& t, pe::Color c = ui::kText) { ui::text(t, cx, cy, 22 * s, c); cy += 30 * s; };
 		(void)colW;
 
 		head(lx, ly, "ONE DRIVES, ONE NAVIGATES");
@@ -601,7 +601,7 @@ namespace rally {
 		ex[2].direction = -1; ex[2].severity = 0; ex[2].mods = MOD_DONTCUT;
 		ex[3].type = NoteType::Crest; ex[3].link = "100";
 		for (int i = 0; i < 4; ++i) {
-			Rectangle r = { rx, ry + i * 74 * s, 120 * s, 68 * s };
+			pe::Rect r = { rx, ry + i * 74 * s, 120 * s, 68 * s };
 			drawNoteIcon(ex[i], r, 1.0f, false);
 			ui::text(noteText(ex[i]), r.x + r.width + 16 * s, r.y + 22 * s, 24 * s, ui::kText);
 		}
@@ -625,8 +625,8 @@ namespace rally {
 
 	void Game::screenCredits() {
 		float s = ui::s();
-		int W = GetScreenWidth(), H = GetScreenHeight();
-		DrawRectangle(0, 0, W, H, Color{ 10, 11, 14, 170 });
+		int W = pe::ui::screenSize().x, H = pe::ui::screenSize().y;
+		pe::ui::canvas().rect({ 0, 0, (float)W, (float)H }, pe::Color{ 10, 11, 14, 170 });
 		float x = 90 * s, y = 60 * s;
 		ui::text("CREDITS", x, y, 64 * s, ui::kAccent, ui::Left, true);
 		y += 100 * s;
@@ -637,7 +637,7 @@ namespace rally {
 		};
 		item("2Fast2Rally", "Christian Larsen - game design, logo and the Prairie engine it is built on.");
 		item("Prairie engine", "Rigid-body physics, ENet networking, tree/rock/grass models and textures, menu music.");
-		item("raylib 6.0", "Ramon Santamaria and contributors - zlib license.");
+		item("SDL3", "Sam Lantinga and contributors - zlib license.");
 		item("ENet", "Lee Salzman - MIT license.");
 		item("JSON for Modern C++", "Niels Lohmann - MIT license.");
 		item("Cherry Bomb One font", "Satsuyako - SIL Open Font License.");
@@ -647,7 +647,7 @@ namespace rally {
 		item("Car models", "LowPoly_Cars_01 pack (from the project's asset folder) - author and licence to be confirmed.");
 		item("Menu sounds, garage part models", "Kenney (kenney.nl) - Interface Sounds, Car Kit - CC0.");
 		item("Tarmac and garage textures", "ambientCG and Poly Haven - CC0.");
-		ui::text(std::string("Version ") + RALLY_VERSION, x, H - 150 * s, 22 * s, ui::kTextDim);
+		ui::text(std::string("Version ") + PE_GAME_VERSION, x, H - 150 * s, 22 * s, ui::kTextDim);
 		if (ui::button({ x, H - 110 * s, 300 * s, 60 * s }, "Back") || ui::back()) openScreen(Screen::MainMenu);
 		(void)W;
 	}

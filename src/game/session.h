@@ -3,10 +3,32 @@
 #include <string>
 #include <vector>
 #include <nlohmann/json.hpp>
-#include "core/networkManager.h"
+#include <pe/net/networkManager.h>
 #include "game/vehicle.h"
 
 namespace rally {
+	// Bump whenever a payload shape changes so mismatched builds refuse
+	// each other cleanly instead of misreading packets.
+	inline constexpr uint32_t kProtocolVersion = 2; // 2 = v1.0 (rally mode, night)
+
+	// First byte of every packet identifies the payload.
+	enum class Msg : uint8_t {
+		Hello = 1,        // client -> host (reliable): JSON {name, protocolVersion}
+		Rejected = 2,     // host -> client (reliable): reason text
+		Lobby = 3,        // host -> client (reliable): JSON lobby state (roles, stage, car, ready flags)
+		Ready = 4,        // client -> host (reliable): 1 byte ready flag
+		LobbyRequest = 5, // client -> host (reliable): JSON {stage?, car?, swap?} - only host applies
+		StartStage = 6,   // host -> client (reliable): JSON {stage, car, weather, timeOfDay, seed, resume?}
+		CarState = 7,     // driver -> navigator (unreliable): binary snapshot, see session.cpp
+		NoteCall = 8,     // navigator -> driver (reliable): u32 note index
+		StageEvent = 9,   // driver -> navigator (reliable): JSON {kind: start|split|finish|reset|...}
+		Pause = 10,       // either (reliable): 1 byte paused flag
+		Chat = 11,        // either (reliable): UTF-8 text (quick messages)
+		BackToLobby = 12, // host -> client (reliable): empty
+		Ping = 13,        // either (unreliable): f64 send time, echoed back as Pong
+		Pong = 14,
+	};
+
 	// Lobby, owned by the host and mirrored to the client.
 	struct LobbyState {
 		std::string hostName = "Host", clientName;
@@ -63,7 +85,7 @@ namespace rally {
 		void stop();
 
 		bool active() const { return net_.isActive(); }
-		bool isHost() const { return net_.role() == NetworkManager::Role::Host; }
+		bool isHost() const { return net_.role() == pe::NetworkManager::Role::Host; }
 		bool partnerConnected() const { return partner_; }
 		const std::string& partnerName() const { return partnerName_; }
 		uint32_t ping() const { return net_.roundTripMs(); }
@@ -86,8 +108,8 @@ namespace rally {
 		static std::vector<std::string> localAddresses();
 
 	private:
-		void sendReliable(NetworkManager::MsgType t, const std::string& payload);
-		NetworkManager net_;
+		void sendReliable(Msg t, const std::string& payload);
+		pe::NetworkManager net_;
 		std::string myName_, partnerName_, address_;
 		uint16_t port_ = 0;
 		bool partner_ = false;

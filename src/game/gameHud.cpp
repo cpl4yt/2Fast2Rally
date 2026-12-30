@@ -1,16 +1,17 @@
 #include "game/game.h"
+#include "core/app.h"
 #include "core/input.h"
 #include "core/ui.h"
-#include <raymath.h>
+#include "core/audio.h"
 #include <cmath>
 #include <algorithm>
 #include <cstdio>
 
 namespace rally {
 	namespace {
-		Color fade(Color c, float a) { c.a = (unsigned char)(c.a * std::clamp(a, 0.0f, 1.0f)); return c; }
+		pe::Color fade(pe::Color c, float a) { c.a = (unsigned char)(c.a * std::clamp(a, 0.0f, 1.0f)); return c; }
 
-		Color severityColor(const PaceNote& n) {
+		pe::Color severityColor(const PaceNote& n) {
 			if (n.type != NoteType::Corner) return { 120, 180, 255, 255 };
 			if (n.severity <= 1) return { 235, 70, 60, 255 };
 			if (n.severity <= 3) return { 255, 176, 0, 255 };
@@ -18,40 +19,40 @@ namespace rally {
 		}
 
 		// Curved arrow: sweep angle grows as the corner gets tighter.
-		void drawCornerArrow(Vector2 c, float size, int dir, int severity, Color col) {
+		void drawCornerArrow(pe::Vec2 c, float size, int dir, int severity, pe::Color col) {
 			dir = -dir; // the arc below bends toward -dir; flip so it bends toward the corner
 			float sweep = severity == 0 ? 170.0f : 25.0f + (6 - severity) * 22.0f;
 			float r = size * 0.42f;
 			float startDeg = 90.0f;  // pointing up (screen), start at bottom of arc
 			int segs = 18;
-			Vector2 prev{};
-			Vector2 center = { c.x - dir * r, c.y + size * 0.1f };
-			Vector2 last{}, before{};
+			pe::Vec2 prev{};
+			pe::Vec2 center = { c.x - dir * r, c.y + size * 0.1f };
+			pe::Vec2 last{}, before{};
 			for (int i = 0; i <= segs; ++i) {
-				float a = (startDeg - 90.0f + (float)i / segs * sweep) * DEG2RAD;
-				Vector2 p = { center.x + dir * std::cos(a) * r, center.y - std::sin(a) * r };
-				if (i == 0) { Vector2 tail = { p.x, p.y + size * 0.3f }; DrawLineEx(tail, p, size * 0.09f, col); }
-				if (i > 0) DrawLineEx(prev, p, size * 0.09f, col);
+				float a = (startDeg - 90.0f + (float)i / segs * sweep) * maths::kDegToRad;
+				pe::Vec2 p = { center.x + dir * std::cos(a) * r, center.y - std::sin(a) * r };
+				if (i == 0) { pe::Vec2 tail = { p.x, p.y + size * 0.3f }; shapes::line(tail, p, size * 0.09f, col); }
+				if (i > 0) shapes::line(prev, p, size * 0.09f, col);
 				before = prev;
 				prev = p;
 				last = p;
 			}
-			Vector2 d = Vector2Normalize(Vector2Subtract(last, before));
-			Vector2 n = { -d.y, d.x };
+			pe::Vec2 d = maths::unit(last - before);
+			pe::Vec2 n = { -d.y, d.x };
 			float h = size * 0.18f;
-			Vector2 tip = Vector2Add(last, Vector2Scale(d, h));
-			Vector2 b1 = Vector2Add(last, Vector2Scale(n, h * 0.8f));
-			Vector2 b2 = Vector2Subtract(last, Vector2Scale(n, h * 0.8f));
-			DrawTriangle(tip, b1, b2, col);
-			DrawTriangle(tip, b2, b1, col);
+			pe::Vec2 tip = last + d * h;
+			pe::Vec2 b1 = last + n * (h * 0.8f);
+			pe::Vec2 b2 = last - n * (h * 0.8f);
+			pe::ui::canvas().triangle(tip, b1, b2, col);
+			pe::ui::canvas().triangle(tip, b2, b1, col);
 		}
 	}
 
-	void Game::drawNoteIcon(const PaceNote& n, Rectangle r, float alpha, bool highlight) {
+	void Game::drawNoteIcon(const PaceNote& n, pe::Rect r, float alpha, bool highlight) {
 		float s = r.height;
-		DrawRectangleRounded(r, 0.18f, 6, fade(Color{ 20, 22, 26, 215 }, alpha));
-		Color col = fade(severityColor(n), alpha);
-		if (highlight) DrawRectangleRoundedLinesEx(r, 0.18f, 6, 3.0f, fade(ui::kAccent, alpha));
+		shapes::rounded(r, 0.18f, fade(pe::Color{ 20, 22, 26, 215 }, alpha));
+		pe::Color col = fade(severityColor(n), alpha);
+		if (highlight) shapes::roundedOutline(r, 0.18f, 3.0f, fade(ui::kAccent, alpha));
 		std::string big;
 		switch (n.type) {
 		case NoteType::Corner: {
@@ -60,27 +61,27 @@ namespace rally {
 			break;
 		}
 		case NoteType::Crest: {
-			Vector2 a = { r.x + r.width * 0.12f, r.y + s * 0.65f }, b = { r.x + r.width * 0.32f, r.y + s * 0.32f }, c = { r.x + r.width * 0.52f, r.y + s * 0.65f };
-			DrawLineEx(a, b, s * 0.07f, col); DrawLineEx(b, c, s * 0.07f, col);
+			pe::Vec2 a = { r.x + r.width * 0.12f, r.y + s * 0.65f }, b = { r.x + r.width * 0.32f, r.y + s * 0.32f }, c = { r.x + r.width * 0.52f, r.y + s * 0.65f };
+			shapes::line(a, b, s * 0.07f, col); shapes::line(b, c, s * 0.07f, col);
 			big = "CR";
 			break;
 		}
 		case NoteType::Jump: {
-			Vector2 a = { r.x + r.width * 0.1f, r.y + s * 0.7f }, b = { r.x + r.width * 0.35f, r.y + s * 0.3f };
-			DrawLineEx(a, b, s * 0.07f, col);
-			DrawCircleV({ r.x + r.width * 0.45f, r.y + s * 0.25f }, s * 0.06f, col);
+			pe::Vec2 a = { r.x + r.width * 0.1f, r.y + s * 0.7f }, b = { r.x + r.width * 0.35f, r.y + s * 0.3f };
+			shapes::line(a, b, s * 0.07f, col);
+			pe::ui::canvas().circle({ r.x + r.width * 0.45f, r.y + s * 0.25f }, s * 0.06f, col);
 			big = "JMP";
 			break;
 		}
 		case NoteType::Bridge: {
-			DrawRectangleV({ r.x + r.width * 0.08f, r.y + s * 0.45f }, { r.width * 0.45f, s * 0.07f }, col);
-			for (int i = 0; i < 4; ++i) DrawRectangleV({ r.x + r.width * (0.1f + i * 0.13f), r.y + s * 0.5f }, { s * 0.04f, s * 0.2f }, col);
+			shapes::box({ r.x + r.width * 0.08f, r.y + s * 0.45f }, { r.width * 0.45f, s * 0.07f }, col);
+			for (int i = 0; i < 4; ++i) shapes::box({ r.x + r.width * (0.1f + i * 0.13f), r.y + s * 0.5f }, { s * 0.04f, s * 0.2f }, col);
 			big = "BR";
 			break;
 		}
 		case NoteType::Finish: {
 			for (int y = 0; y < 3; ++y) for (int x = 0; x < 4; ++x)
-				if ((x + y) % 2 == 0) DrawRectangleV({ r.x + r.width * 0.1f + x * s * 0.1f, r.y + s * 0.3f + y * s * 0.1f }, { s * 0.1f, s * 0.1f }, fade(WHITE, alpha));
+				if ((x + y) % 2 == 0) shapes::box({ r.x + r.width * 0.1f + x * s * 0.1f, r.y + s * 0.3f + y * s * 0.1f }, { s * 0.1f, s * 0.1f }, fade(pe::Color{}, alpha));
 			big = "FIN";
 			break;
 		}
@@ -105,11 +106,11 @@ namespace rally {
 		else drawNavigatorHud();
 
 		float s = ui::s();
-		int W = GetScreenWidth(), H = GetScreenHeight();
+		int W = pe::ui::screenSize().x, H = pe::ui::screenSize().y;
 		if (run_.messageTimer > 0) {
 			float a = std::min(1.0f, run_.messageTimer * 2.0f);
-			Vector2 sz = ui::measure(run_.message, 40 * s);
-			DrawRectangle((int)(W * 0.5f - sz.x * 0.5f - 20 * s), (int)(H * 0.22f - 8 * s), (int)(sz.x + 40 * s), (int)(sz.y + 16 * s), fade(Color{ 15, 15, 18, 200 }, a));
+			pe::Vec2 sz = ui::measure(run_.message, 40 * s);
+			pe::ui::canvas().rect(shapes::pixels(W * 0.5f - sz.x * 0.5f - 20 * s, H * 0.22f - 8 * s, sz.x + 40 * s, sz.y + 16 * s), fade(pe::Color{ 15, 15, 18, 200 }, a));
 			ui::text(run_.message, W * 0.5f, H * 0.22f, 40 * s, fade(run_.messageColor, a), ui::Center);
 		}
 		if (run_.phase == RunPhase::Countdown || run_.phase == RunPhase::WaitingPartner) drawCountdown();
@@ -125,7 +126,7 @@ namespace rally {
 
 	void Game::drawCountdown() {
 		float s = ui::s();
-		int W = GetScreenWidth(), H = GetScreenHeight();
+		int W = pe::ui::screenSize().x, H = pe::ui::screenSize().y;
 		if (run_.phase == RunPhase::WaitingPartner) {
 			ui::text(run_.role == Role::Driver ? "Waiting for navigator to load..." : "Waiting for driver...", W * 0.5f, H * 0.3f, 36 * s, ui::kText, ui::Center);
 			return;
@@ -146,63 +147,63 @@ namespace rally {
 
 	namespace {
 		// Analog gauge: 270 degrees of sweep, from bottom-left clockwise to
-		// bottom-right (raylib angles: 0 = right, increasing clockwise).
+		// bottom-right (degrees: 0 = right, increasing clockwise).
 		float dialAngle(float t) { return 135.0f + 270.0f * std::clamp(t, 0.0f, 1.04f); }
-		Vector2 dialPoint(Vector2 c, float r, float deg) { return { c.x + std::cos(deg * DEG2RAD) * r, c.y + std::sin(deg * DEG2RAD) * r }; }
+		pe::Vec2 dialPoint(pe::Vec2 c, float r, float deg) { return { c.x + std::cos(deg * maths::kDegToRad) * r, c.y + std::sin(deg * maths::kDegToRad) * r }; }
 
-		void drawDial(Vector2 c, float r, float value, float maxV, float major, int minorPer, float redFrom,
-			float labelDiv, const char* unit, Color needle, float s) {
-			DrawCircleV(c, r, Color{ 10, 11, 14, 225 });
-			DrawRing(c, r - 4 * s, r, 0, 360, 72, Color{ 70, 74, 84, 255 });
-			if (redFrom < maxV) DrawRing(c, r * 0.80f, r * 0.89f, dialAngle(redFrom / maxV), dialAngle(1.0f), 32, Color{ 210, 40, 40, 230 });
+		void drawDial(pe::Vec2 c, float r, float value, float maxV, float major, int minorPer, float redFrom,
+			float labelDiv, const char* unit, pe::Color needle, float s) {
+			pe::ui::canvas().circle(c, r, pe::Color{ 10, 11, 14, 225 });
+			shapes::ring(c, r - 4 * s, r, pe::Color{ 70, 74, 84, 255 });
+			if (redFrom < maxV) shapes::ring(c, r * 0.80f, r * 0.89f, pe::Color{ 210, 40, 40, 230 }, dialAngle(redFrom / maxV), dialAngle(1.0f));
 			float step = major / minorPer;
 			int idx = 0;
 			for (float t = 0; t <= maxV + step * 0.5f; t += step, ++idx) {
 				float a = dialAngle(t / maxV);
 				bool isMajor = idx % minorPer == 0;
 				float len = isMajor ? 0.15f : 0.07f;
-				Color tc = (t >= redFrom) ? Color{ 255, 90, 80, 255 } : (isMajor ? Color{ 235, 235, 240, 255 } : Color{ 140, 145, 155, 255 });
-				DrawLineEx(dialPoint(c, r * (0.93f - len), a), dialPoint(c, r * 0.93f, a), isMajor ? 3.0f * s : 1.5f * s, tc);
+				pe::Color tc = (t >= redFrom) ? pe::Color{ 255, 90, 80, 255 } : (isMajor ? pe::Color{ 235, 235, 240, 255 } : pe::Color{ 140, 145, 155, 255 });
+				shapes::line(dialPoint(c, r * (0.93f - len), a), dialPoint(c, r * 0.93f, a), isMajor ? 3.0f * s : 1.5f * s, tc);
 				if (isMajor) {
 					char nb[16];
 					if (labelDiv < 1.0f) std::snprintf(nb, sizeof nb, "%.1f", t);
 					else std::snprintf(nb, sizeof nb, "%d", (int)std::round(t / labelDiv));
-					Vector2 p = dialPoint(c, r * 0.64f, a);
+					pe::Vec2 p = dialPoint(c, r * 0.64f, a);
 					float fs = r * 0.15f;
 					ui::text(nb, p.x, p.y - fs * 0.5f, fs, tc, ui::Center);
 				}
 			}
-			ui::text(unit, c.x, c.y + r * 0.62f, std::max(13.0f * s, r * 0.12f), Color{ 140, 145, 155, 255 }, ui::Center);
+			ui::text(unit, c.x, c.y + r * 0.62f, std::max(13.0f * s, r * 0.12f), pe::Color{ 140, 145, 155, 255 }, ui::Center);
 			float a = dialAngle(value / maxV);
-			Vector2 tip = dialPoint(c, r * 0.86f, a), tail = dialPoint(c, -r * 0.14f, a);
-			DrawLineEx(tail, tip, 4.0f * s, needle);
-			DrawCircleV(c, r * 0.07f, Color{ 40, 42, 48, 255 });
-			DrawCircleV(c, r * 0.04f, needle);
+			pe::Vec2 tip = dialPoint(c, r * 0.86f, a), tail = dialPoint(c, -r * 0.14f, a);
+			shapes::line(tail, tip, 4.0f * s, needle);
+			pe::ui::canvas().circle(c, r * 0.07f, pe::Color{ 40, 42, 48, 255 });
+			pe::ui::canvas().circle(c, r * 0.04f, needle);
 		}
 
-		void lamp(float x, float y, float s, const char* txt, bool on, Color col) {
-			Color bg = on ? col : Color{ 35, 37, 44, 230 };
-			Rectangle r = { x, y, 52 * s, 24 * s };
-			DrawRectangleRounded(r, 0.3f, 4, bg);
-			ui::text(txt, x + r.width * 0.5f, y + 3 * s, 17 * s, on ? Color{ 15, 15, 18, 255 } : Color{ 90, 94, 104, 255 }, ui::Center);
+		void lamp(float x, float y, float s, const char* txt, bool on, pe::Color col) {
+			pe::Color bg = on ? col : pe::Color{ 35, 37, 44, 230 };
+			pe::Rect r = { x, y, 52 * s, 24 * s };
+			shapes::rounded(r, 0.3f, bg);
+			ui::text(txt, x + r.width * 0.5f, y + 3 * s, 17 * s, on ? pe::Color{ 15, 15, 18, 255 } : pe::Color{ 90, 94, 104, 255 }, ui::Center);
 		}
 	}
 
-	void Game::drawDashboard(const CarVisual& v, const CarSpec& spec, Rectangle area, float s) {
+	void Game::drawDashboard(const CarVisual& v, const CarSpec& spec, pe::Rect area, float s) {
 		Settings& cfg = settings();
 		float W = area.x + area.width, H = area.y + area.height;
-		float t = (float)GetTime();
+		float t = (float)pe::Window::time();
 
 		// Tachometer (right) with the gear in the middle.
-		Vector2 tc = { W - 250 * s, H - 185 * s };
+		pe::Vec2 tc = { W - 250 * s, H - 185 * s };
 		float tr = 160 * s;
 		float tachMax = std::ceil((spec.redline + 600.0f) / 1000.0f) * 1000.0f;
-		drawDial(tc, tr, v.rpm, tachMax, 1000.0f, 4, spec.redline, 1000.0f, "x1000 rpm", Color{ 255, 120, 30, 255 }, s);
+		drawDial(tc, tr, v.rpm, tachMax, 1000.0f, 4, spec.redline, 1000.0f, "x1000 rpm", pe::Color{ 255, 120, 30, 255 }, s);
 		std::string g = !car_.engineRunning() && run_.role == Role::Driver ? "-" : v.gear < 0 ? "R" : v.gear == 0 ? "N" : std::to_string(v.gear);
 		// Digital gear window below the hub.
-		Rectangle gw = { tc.x - 34 * s, tc.y + tr * 0.14f, 68 * s, 62 * s };
-		DrawRectangleRounded(gw, 0.2f, 4, Color{ 25, 27, 32, 240 });
-		DrawRectangleRoundedLinesEx(gw, 0.2f, 4, 1.5f * s, Color{ 70, 74, 84, 255 });
+		pe::Rect gw = { tc.x - 34 * s, tc.y + tr * 0.14f, 68 * s, 62 * s };
+		shapes::rounded(gw, 0.2f, pe::Color{ 25, 27, 32, 240 });
+		shapes::roundedOutline(gw, 0.2f, 1.5f * s, pe::Color{ 70, 74, 84, 255 });
 		ui::text(g, gw.x + gw.width * 0.5f, gw.y + 4 * s, 54 * s, ui::kAccent, ui::Center, true);
 
 		// Shift lights over the tach.
@@ -210,54 +211,54 @@ namespace rally {
 		bool limiter = rpmT >= 0.985f;
 		for (int i = 0; i < 9; ++i) {
 			float on = 0.74f + i * 0.028f;
-			Color c = i < 4 ? Color{ 60, 220, 90, 255 } : i < 7 ? Color{ 255, 200, 40, 255 } : Color{ 240, 50, 40, 255 };
+			pe::Color c = i < 4 ? pe::Color{ 60, 220, 90, 255 } : i < 7 ? pe::Color{ 255, 200, 40, 255 } : pe::Color{ 240, 50, 40, 255 };
 			bool lit = rpmT >= on;
-			if (limiter) { lit = std::fmod(t, 0.16f) < 0.08f; c = Color{ 80, 140, 255, 255 }; }
-			Vector2 p = { tc.x - 96 * s + i * 24 * s, tc.y - tr - 20 * s };
-			DrawCircleV(p, 8 * s, lit ? c : Color{ 30, 32, 38, 230 });
+			if (limiter) { lit = std::fmod(t, 0.16f) < 0.08f; c = pe::Color{ 80, 140, 255, 255 }; }
+			pe::Vec2 p = { tc.x - 96 * s + i * 24 * s, tc.y - tr - 20 * s };
+			pe::ui::canvas().circle(p, 8 * s, lit ? c : pe::Color{ 30, 32, 38, 230 });
 		}
 
 		// Speedometer (left) with digital readout.
 		bool mph = cfg.useMph;
 		float spd = std::fabs(v.speed) * (mph ? 2.23694f : 3.6f);
-		Vector2 sc = { tc.x - tr - 135 * s, H - 140 * s };
+		pe::Vec2 sc = { tc.x - tr - 135 * s, H - 140 * s };
 		float sr = 118 * s;
-		drawDial(sc, sr, spd, mph ? 140.0f : 220.0f, 20.0f, 2, 1e9f, 1.0f, mph ? "mph" : "km/h", Color{ 255, 120, 30, 255 }, s);
+		drawDial(sc, sr, spd, mph ? 140.0f : 220.0f, 20.0f, 2, 1e9f, 1.0f, mph ? "mph" : "km/h", pe::Color{ 255, 120, 30, 255 }, s);
 		char buf[32];
 		std::snprintf(buf, sizeof buf, "%d", (int)spd);
-		Rectangle sw = { sc.x - 40 * s, sc.y + sr * 0.16f, 80 * s, 36 * s };
-		DrawRectangleRounded(sw, 0.2f, 4, Color{ 25, 27, 32, 240 });
+		pe::Rect sw = { sc.x - 40 * s, sc.y + sr * 0.16f, 80 * s, 36 * s };
+		shapes::rounded(sw, 0.2f, pe::Color{ 25, 27, 32, 240 });
 		ui::text(buf, sc.x, sw.y + 2 * s, 32 * s, ui::kText, ui::Center);
 
 		// Turbo boost gauge.
 		if (spec.turbo) {
-			Vector2 bc = { sc.x + 30 * s, sc.y - sr - 82 * s };
-			drawDial(bc, 74 * s, v.boost * 1.2f, 1.5f, 0.5f, 5, 1.3f, 0.5f, "BOOST bar", Color{ 120, 180, 255, 255 }, s);
+			pe::Vec2 bc = { sc.x + 30 * s, sc.y - sr - 82 * s };
+			drawDial(bc, 74 * s, v.boost * 1.2f, 1.5f, 0.5f, 5, 1.3f, 0.5f, "BOOST bar", pe::Color{ 120, 180, 255, 255 }, s);
 		}
 
 		// Pedals: throttle, brake, clutch.
 		float px = tc.x + tr + 18 * s, ph = 150 * s, py = tc.y + tr - ph - 6 * s;
-		struct P { const char* l; float v; Color c; } pedals[] = {
-			{ "T", v.throttle, Color{ 60, 220, 90, 255 } },
-			{ "B", v.brake, Color{ 240, 60, 50, 255 } },
-			{ "C", run_.role == Role::Driver ? car_.clutchPedal() : 0.0f, Color{ 90, 160, 255, 255 } },
+		struct P { const char* l; float v; pe::Color c; } pedals[] = {
+			{ "T", v.throttle, pe::Color{ 60, 220, 90, 255 } },
+			{ "B", v.brake, pe::Color{ 240, 60, 50, 255 } },
+			{ "C", run_.role == Role::Driver ? car_.clutchPedal() : 0.0f, pe::Color{ 90, 160, 255, 255 } },
 		};
 		if (px + 3 * 18 * s > W) px = W - 3 * 18 * s - 4 * s;
 		for (int i = 0; i < 3; ++i) {
-			Rectangle r = { px + i * 18 * s, py, 12 * s, ph };
-			DrawRectangleRec(r, Color{ 15, 16, 20, 210 });
+			pe::Rect r = { px + i * 18 * s, py, 12 * s, ph };
+			pe::ui::canvas().rect(r, pe::Color{ 15, 16, 20, 210 });
 			float val = std::clamp(pedals[i].v, 0.0f, 1.0f);
-			DrawRectangleRec({ r.x, r.y + r.height * (1 - val), r.width, r.height * val }, pedals[i].c);
+			pe::ui::canvas().rect({ r.x, r.y + r.height * (1 - val), r.width, r.height * val }, pedals[i].c);
 			ui::text(pedals[i].l, r.x + r.width * 0.5f, r.y + r.height + 3 * s, 16 * s, ui::kTextDim, ui::Center);
 		}
 
 		// Warning lamps under the speedo.
 		float lx = sc.x - 2.2f * 56 * s, ly = H - 22 * s - 6 * s;
 		bool engineBad = !car_.engineRunning() || v.damage > 0.3f;
-		lamp(lx, ly, s, "ENG", engineBad, Color{ 240, 60, 50, 255 });
-		lamp(lx + 56 * s, ly, s, "HB", v.handbrake, Color{ 240, 60, 50, 255 });
-		lamp(lx + 112 * s, ly, s, "ABS", cfg.abs && v.brake > 0.5f && std::fabs(v.speed) > 3.0f, Color{ 255, 190, 40, 255 });
-		lamp(lx + 168 * s, ly, s, "LIGHT", world_.env().lampIntensity > 0.0f, Color{ 80, 200, 110, 255 });
+		lamp(lx, ly, s, "ENG", engineBad, pe::Color{ 240, 60, 50, 255 });
+		lamp(lx + 56 * s, ly, s, "HB", v.handbrake, pe::Color{ 240, 60, 50, 255 });
+		lamp(lx + 112 * s, ly, s, "ABS", cfg.abs && v.brake > 0.5f && std::fabs(v.speed) > 3.0f, pe::Color{ 255, 190, 40, 255 });
+		lamp(lx + 168 * s, ly, s, "LIGHT", world_.env().lampIntensity > 0.0f, pe::Color{ 80, 200, 110, 255 });
 
 		// Messages above the cluster.
 		if (!car_.engineRunning() && run_.role == Role::Driver) {
@@ -273,7 +274,7 @@ namespace rally {
 	void Game::drawDriverHud() {
 		Settings& cfg = settings();
 		float s = ui::s();
-		int W = GetScreenWidth(), H = GetScreenHeight();
+		int W = pe::ui::screenSize().x, H = pe::ui::screenSize().y;
 		const CarVisual& v = displayCar();
 		const CarSpec& spec = cars_[carIndex_];
 
@@ -284,7 +285,7 @@ namespace rally {
 
 		// --- Stage time (top centre) ---
 		std::string tt = ui::formatTime(run_.stageTime + run_.penalties);
-		DrawRectangleRounded({ W * 0.5f - 130 * s, 10 * s, 260 * s, 58 * s }, 0.2f, 6, Color{ 15, 16, 20, 180 });
+		shapes::rounded({ W * 0.5f - 130 * s, 10 * s, 260 * s, 58 * s }, 0.2f, pe::Color{ 15, 16, 20, 180 });
 		ui::text(tt, W * 0.5f, 16 * s, 44 * s, ui::kText, ui::Center);
 		if (run_.penalties > 0) {
 			std::snprintf(buf, sizeof buf, "incl. +%.0fs penalties", run_.penalties);
@@ -295,12 +296,12 @@ namespace rally {
 		if (careerMode_ && career_.car()) {
 			const CarCondition& cc = *career_.car();
 			float bx = 60 * s, byy = H - 150 * s;
-			DrawRectangleRounded({ bx - 14 * s, byy - 12 * s, 330 * s, 128 * s }, 0.15f, 6, Color{ 15, 16, 20, 180 });
-			auto bar = [&](const char* label, float t, Color c, const char* val) {
+			shapes::rounded({ bx - 14 * s, byy - 12 * s, 330 * s, 128 * s }, 0.15f, pe::Color{ 15, 16, 20, 180 });
+			auto bar = [&](const char* label, float t, pe::Color c, const char* val) {
 				ui::text(label, bx, byy, 20 * s, ui::kTextDim);
-				Rectangle r = { bx + 70 * s, byy + 5 * s, 160 * s, 12 * s };
-				DrawRectangleRec(r, Color{ 50, 54, 62, 255 });
-				DrawRectangleRec({ r.x, r.y, r.width * std::clamp(t, 0.0f, 1.0f), r.height }, c);
+				pe::Rect r = { bx + 70 * s, byy + 5 * s, 160 * s, 12 * s };
+				pe::ui::canvas().rect(r, pe::Color{ 50, 54, 62, 255 });
+				pe::ui::canvas().rect({ r.x, r.y, r.width * std::clamp(t, 0.0f, 1.0f), r.height }, c);
 				ui::text(val, bx + 300 * s, byy, 20 * s, ui::kText, ui::Right);
 				byy += 28 * s;
 			};
@@ -312,9 +313,9 @@ namespace rally {
 			// Lamps: oil pressure, battery, brakes - lit when something's wrong.
 			float lx = bx;
 			auto lamp = [&](const char* name, bool on) {
-				Color c = on ? ((int)(GetTime() * 3) % 2 ? ui::kBad : Color{ 120, 30, 25, 255 }) : Color{ 45, 48, 55, 255 };
-				DrawRectangleRounded({ lx, byy, 66 * s, 26 * s }, 0.3f, 4, c);
-				ui::text(name, lx + 33 * s, byy + 3 * s, 18 * s, on ? WHITE : ui::kTextDim, ui::Center);
+				pe::Color c = on ? ((int)(pe::Window::time() * 3) % 2 ? ui::kBad : pe::Color{ 120, 30, 25, 255 }) : pe::Color{ 45, 48, 55, 255 };
+				shapes::rounded({ lx, byy, 66 * s, 26 * s }, 0.3f, c);
+				ui::text(name, lx + 33 * s, byy + 3 * s, 18 * s, on ? pe::Color{} : ui::kTextDim, ui::Center);
 				lx += 74 * s;
 			};
 			lamp("OIL", cc.fluids.oil < 1.5f);
@@ -325,11 +326,11 @@ namespace rally {
 
 		// --- Progress bar (left) ---
 		float L = stage_.finishS;
-		Rectangle pb = { 24 * s, H * 0.25f, 10 * s, H * 0.5f };
-		DrawRectangleRec(pb, Color{ 30, 32, 38, 200 });
+		pe::Rect pb = { 24 * s, H * 0.25f, 10 * s, H * 0.5f };
+		pe::ui::canvas().rect(pb, pe::Color{ 30, 32, 38, 200 });
 		float t = std::clamp(run_.progress / L, 0.0f, 1.0f);
-		DrawRectangleRec({ pb.x, pb.y + pb.height * (1 - t), pb.width, pb.height * t }, ui::kAccent);
-		for (float sp : stage_.splitS) DrawRectangle((int)(pb.x - 4 * s), (int)(pb.y + pb.height * (1 - sp / L)), (int)(pb.width + 8 * s), (int)(3 * s), WHITE);
+		pe::ui::canvas().rect({ pb.x, pb.y + pb.height * (1 - t), pb.width, pb.height * t }, ui::kAccent);
+		for (float sp : stage_.splitS) pe::ui::canvas().rect(shapes::pixels(pb.x - 4 * s, pb.y + pb.height * (1 - sp / L), pb.width + 8 * s, 3 * s), pe::Color{});
 		ui::text("FIN", pb.x - 2 * s, pb.y - 26 * s, 18 * s, ui::kTextDim);
 
 		// --- Called pace notes (top centre, below the clock) ---
@@ -341,17 +342,17 @@ namespace rally {
 			const PaceNote& n = notes_[idx];
 			float dist = n.s - run_.progress;
 			float a = dist < -5 ? 0.4f : 1.0f;
-			Rectangle r = { x0 + shown * (iconW + 12 * s), 96 * s, iconW, iconH };
+			pe::Rect r = { x0 + shown * (iconW + 12 * s), 96 * s, iconW, iconH };
 			drawNoteIcon(n, r, a, shown == 0);
 			++shown;
 		}
 		if (!run_.online && run_.aiCodriver && cfg.showFps) ui::text("AI co-driver", 24 * s, 20 * s, 20 * s, ui::kTextDim);
 	}
 
-	void Game::drawNoteTimeline(Rectangle r) {
+	void Game::drawNoteTimeline(pe::Rect r) {
 		float s = ui::s();
-		DrawRectangleRec(r, Color{ 14, 15, 19, 215 });
-		DrawRectangle((int)r.x, (int)r.y, (int)r.width, (int)(3 * s), ui::kAccent);
+		pe::ui::canvas().rect(r, pe::Color{ 14, 15, 19, 215 });
+		pe::ui::canvas().rect(shapes::pixels(r.x, r.y, r.width, 3 * s), ui::kAccent);
 		ui::text("PACE NOTES", r.x + 14 * s, r.y + 10 * s, 24 * s, ui::kAccent, ui::Left, true);
 		float y = r.y + 50 * s;
 		float rowH = 64 * s;
@@ -363,11 +364,11 @@ namespace rally {
 			const PaceNote& n = notes_[i];
 			float dist = n.s - run_.progress;
 			bool called = run_.calls[i].called;
-			Rectangle row = { r.x + 8 * s, y, r.width - 16 * s, rowH - 6 * s };
-			bool hover = CheckCollisionPointRec(GetMousePosition(), row);
-			Color bg = i == nextToCall ? Color{ 60, 50, 20, 230 } : hover ? Color{ 40, 42, 50, 230 } : Color{ 28, 30, 36, 220 };
-			DrawRectangleRec(row, bg);
-			Rectangle icon = { row.x + 4 * s, row.y + 4 * s, 90 * s, row.height - 8 * s };
+			pe::Rect row = { r.x + 8 * s, y, r.width - 16 * s, rowH - 6 * s };
+			bool hover = row.contains(inputs().mousePosition());
+			pe::Color bg = i == nextToCall ? pe::Color{ 60, 50, 20, 230 } : hover ? pe::Color{ 40, 42, 50, 230 } : pe::Color{ 28, 30, 36, 220 };
+			pe::ui::canvas().rect(row, bg);
+			pe::Rect icon = { row.x + 4 * s, row.y + 4 * s, 90 * s, row.height - 8 * s };
 			drawNoteIcon(n, icon, called ? 0.45f : 1.0f, false);
 			ui::text(noteText(n, false), row.x + 104 * s, row.y + 6 * s, 24 * s, called ? ui::kTextDim : ui::kText);
 			char buf[48];
@@ -378,29 +379,29 @@ namespace rally {
 				// Timing hint: when this note should be called.
 				float speed = std::max(5.0f, std::fabs(displayCar().speed));
 				float tt = dist / speed;
-				Color c = tt > 7 ? ui::kTextDim : tt > 2.5f ? ui::kGood : ui::kBad;
+				pe::Color c = tt > 7 ? ui::kTextDim : tt > 2.5f ? ui::kGood : ui::kBad;
 				ui::text(tt > 7 ? "wait" : tt > 2.5f ? "CALL NOW" : "LATE!", row.x + row.width - 10 * s, row.y + 8 * s, 20 * s, c, ui::Right);
 			}
-			if (hover && !called && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && run_.phase == RunPhase::Running && !run_.paused) callNote(i, false);
+			if (hover && !called && inputs().pressed(pe::MouseButton::Left) && run_.phase == RunPhase::Running && !run_.paused) callNote(i, false);
 			y += rowH;
 		}
 	}
 
-	void Game::drawPaceBook(Rectangle r) {
+	void Game::drawPaceBook(pe::Rect r) {
 		float s = ui::s();
-		DrawRectangleRounded(r, 0.03f, 6, Color{ 246, 242, 228, 245 });
-		for (float ly = r.y + 70 * s; ly < r.y + r.height - 10; ly += 46 * s) DrawLine((int)(r.x + 20 * s), (int)ly, (int)(r.x + r.width - 20 * s), (int)ly, Color{ 180, 200, 230, 255 });
-		DrawLine((int)(r.x + 70 * s), (int)r.y, (int)(r.x + 70 * s), (int)(r.y + r.height), Color{ 230, 120, 120, 255 });
-		ui::text(stage_.def.name, r.x + 90 * s, r.y + 18 * s, 32 * s, Color{ 40, 40, 60, 255 }, ui::Left, true);
+		shapes::rounded(r, 0.03f, pe::Color{ 246, 242, 228, 245 });
+		for (float ly = r.y + 70 * s; ly < r.y + r.height - 10; ly += 46 * s) shapes::line({ (r.x + 20 * s), ly }, { (r.x + r.width - 20 * s), ly }, 1, pe::Color{ 180, 200, 230, 255 });
+		shapes::line({ (r.x + 70 * s), r.y }, { (r.x + 70 * s), (r.y + r.height) }, 1, pe::Color{ 230, 120, 120, 255 });
+		ui::text(stage_.def.name, r.x + 90 * s, r.y + 18 * s, 32 * s, pe::Color{ 40, 40, 60, 255 }, ui::Left, true);
 		int first = 0;
 		for (int i = 0; i < (int)notes_.size(); ++i) if (notes_[i].sEnd >= run_.progress - 5) { first = i; break; }
 		float y = r.y + 76 * s;
 		for (int i = first; i < (int)notes_.size() && y < r.y + r.height - 40 * s; ++i) {
 			const PaceNote& n = notes_[i];
-			Color ink = run_.calls[i].called ? Color{ 150, 150, 160, 255 } : Color{ 20, 30, 90, 255 };
+			pe::Color ink = run_.calls[i].called ? pe::Color{ 150, 150, 160, 255 } : pe::Color{ 20, 30, 90, 255 };
 			char num[16];
 			std::snprintf(num, sizeof num, "%d", i + 1);
-			ui::text(num, r.x + 60 * s, y, 26 * s, Color{ 200, 90, 90, 255 }, ui::Right);
+			ui::text(num, r.x + 60 * s, y, 26 * s, pe::Color{ 200, 90, 90, 255 }, ui::Right);
 			ui::text(noteText(n, true), r.x + 90 * s, y, 32 * s, ink);
 			y += 46 * s;
 		}
@@ -408,16 +409,16 @@ namespace rally {
 
 	void Game::drawNavigatorHud() {
 		float s = ui::s();
-		int W = GetScreenWidth(), H = GetScreenHeight();
+		int W = pe::ui::screenSize().x, H = pe::ui::screenSize().y;
 		const CarVisual& v = displayCar();
 
 		// Stage clock + splits (navigator sees the deltas).
-		DrawRectangleRounded({ 16 * s, 12 * s, 330 * s, 128 * s }, 0.12f, 6, Color{ 15, 16, 20, 190 });
+		shapes::rounded({ 16 * s, 12 * s, 330 * s, 128 * s }, 0.12f, pe::Color{ 15, 16, 20, 190 });
 		ui::text(ui::formatTime(run_.stageTime + run_.penalties), 32 * s, 18 * s, 44 * s, ui::kText);
 		auto best = leaderboard_.bestSplits(stage_.def.id);
 		for (int i = 0; i < 2; ++i) {
 			std::string line = "Split " + std::to_string(i + 1) + ": ";
-			Color c = ui::kTextDim;
+			pe::Color c = ui::kTextDim;
 			if (run_.splitIndex > i) {
 				line += ui::formatTime(run_.splitTimes[i]);
 				if ((int)best.size() > i) {
@@ -435,12 +436,12 @@ namespace rally {
 		ui::text(buf, 16 * s, 150 * s, 22 * s, ui::kTextDim);
 
 		// Right panel: note timeline (or full map / pace book views).
-		Rectangle side = { W - 470 * s, 12 * s, 458 * s, H - 24 * s };
+		pe::Rect side = { W - 470 * s, 12 * s, 458 * s, H - 24 * s };
 		if (navView_ == 2) {
-			Rectangle mr = { W * 0.08f, H * 0.08f, W * 0.84f - 470 * s, H * 0.84f };
-			DrawRectangleRec(mr, Color{ 12, 14, 18, 225 });
-			Matrix rot = QuaternionToMatrix(v.rotation);
-			Vector3 f = Vector3Transform({ 0, 0, 1 }, rot);
+			pe::Rect mr = { W * 0.08f, H * 0.08f, W * 0.84f - 470 * s, H * 0.84f };
+			pe::ui::canvas().rect(mr, pe::Color{ 12, 14, 18, 225 });
+			pe::Mat4 rot = glm::mat4_cast(v.rotation);
+			pe::Vec3 f = maths::at(rot, pe::Vec3{ 0, 0, 1 });
 			drawStageMap(stage_, mr, run_.progress, v.position, std::atan2(f.x, f.z), true);
 			ui::text("STAGE MAP", mr.x + 14 * s, mr.y + 10 * s, 26 * s, ui::kAccent, ui::Left, true);
 		}
@@ -449,10 +450,10 @@ namespace rally {
 		}
 		else if (navView_ != 2) {
 			// Mini map bottom-left.
-			Rectangle mm = { 16 * s, H - 276 * s, 260 * s, 260 * s };
-			DrawRectangleRec(mm, Color{ 12, 14, 18, 200 });
-			Matrix rot = QuaternionToMatrix(v.rotation);
-			Vector3 f = Vector3Transform({ 0, 0, 1 }, rot);
+			pe::Rect mm = { 16 * s, H - 276 * s, 260 * s, 260 * s };
+			pe::ui::canvas().rect(mm, pe::Color{ 12, 14, 18, 200 });
+			pe::Mat4 rot = glm::mat4_cast(v.rotation);
+			pe::Vec3 f = maths::at(rot, pe::Vec3{ 0, 0, 1 });
 			drawStageMap(stage_, mm, run_.progress, v.position, std::atan2(f.x, f.z), true);
 		}
 		drawNoteTimeline(side);
@@ -466,9 +467,9 @@ namespace rally {
 
 	void Game::drawPauseMenu() {
 		float s = ui::s();
-		int W = GetScreenWidth(), H = GetScreenHeight();
-		DrawRectangle(0, 0, W, H, Color{ 0, 0, 0, 140 });
-		Rectangle p = { W * 0.5f - 260 * s, H * 0.5f - 280 * s, 520 * s, 560 * s };
+		int W = pe::ui::screenSize().x, H = pe::ui::screenSize().y;
+		pe::ui::canvas().rect({ 0, 0, (float)W, (float)H }, pe::Color{ 0, 0, 0, 140 });
+		pe::Rect p = { W * 0.5f - 260 * s, H * 0.5f - 280 * s, 520 * s, 560 * s };
 		ui::panel(p, ui::kBg);
 		if (run_.partnerLost) {
 			ui::text("PARTNER DISCONNECTED", W * 0.5f, p.y + 26 * s, 34 * s, ui::kBad, ui::Center, true);
@@ -510,7 +511,7 @@ namespace rally {
 		}
 		// Volume can be changed without leaving the stage.
 		Settings& cfg = settings();
-		if (ui::slider({ p.x + 40 * s, y, p.width - 80 * s, 44 * s }, "Master", cfg.masterVolume, 0, 1)) SetMasterVolume(cfg.masterVolume);
+		if (ui::slider({ p.x + 40 * s, y, p.width - 80 * s, 44 * s }, "Master", cfg.masterVolume, 0, 1)) audio::setMaster(cfg.masterVolume);
 		y += 52 * s;
 		ui::slider({ p.x + 40 * s, y, p.width - 80 * s, 44 * s }, "Engine", cfg.engineVolume, 0, 1); y += 52 * s;
 		ui::slider({ p.x + 40 * s, y, p.width - 80 * s, 44 * s }, "Co-driver", cfg.voiceVolume, 0, 1); y += 64 * s;
@@ -535,9 +536,9 @@ namespace rally {
 
 	void Game::drawResults() {
 		float s = ui::s();
-		int W = GetScreenWidth(), H = GetScreenHeight();
-		DrawRectangle(0, 0, W, H, Color{ 0, 0, 0, 150 });
-		Rectangle p = { W * 0.5f - 420 * s, H * 0.5f - 330 * s, 840 * s, 660 * s };
+		int W = pe::ui::screenSize().x, H = pe::ui::screenSize().y;
+		pe::ui::canvas().rect({ 0, 0, (float)W, (float)H }, pe::Color{ 0, 0, 0, 150 });
+		pe::Rect p = { W * 0.5f - 420 * s, H * 0.5f - 330 * s, 840 * s, 660 * s };
 		ui::panel(p, ui::kBg);
 		ui::text("STAGE COMPLETE", W * 0.5f, p.y + 20 * s, 46 * s, ui::kAccent, ui::Center, true);
 		ui::text(stage_.def.name + "  -  " + cars_[carIndex_].name, W * 0.5f, p.y + 78 * s, 24 * s, ui::kTextDim, ui::Center);
@@ -547,7 +548,7 @@ namespace rally {
 		float y = p.y + 240 * s;
 		float lx = p.x + 60 * s, rx = p.x + p.width * 0.5f + 20 * s;
 		char buf[96];
-		auto row = [&](float x, const std::string& a, const std::string& b, Color c = ui::kText) {
+		auto row = [&](float x, const std::string& a, const std::string& b, pe::Color c = ui::kText) {
 			ui::text(a, x, y, 24 * s, ui::kTextDim);
 			ui::text(b, x + 330 * s, y, 24 * s, c, ui::Right);
 		};
@@ -642,12 +643,12 @@ namespace rally {
 		float s = ui::s();
 		const VehicleTelemetry& t = car_.telemetry();
 		const CarVisual& v = displayCar();
-		Rectangle r = { 300 * s, 12 * s, 560 * s, 300 * s };
-		DrawRectangleRec(r, Color{ 0, 0, 0, 170 });
+		pe::Rect r = { 300 * s, 12 * s, 560 * s, 300 * s };
+		pe::ui::canvas().rect(r, pe::Color{ 0, 0, 0, 170 });
 		char buf[160];
 		float y = r.y + 8 * s;
 		auto line = [&](const char* txt) { ui::text(txt, r.x + 10 * s, y, 19 * s, ui::kText); y += 22 * s; };
-		std::snprintf(buf, sizeof buf, "FPS %d   speed %.1f km/h   rpm %.0f   gear %d   boost %.2f", GetFPS(), v.speed * 3.6f, v.rpm, v.gear, v.boost); line(buf);
+		std::snprintf(buf, sizeof buf, "FPS %d   speed %.1f km/h   rpm %.0f   gear %d   boost %.2f", app().fps(), v.speed * 3.6f, v.rpm, v.gear, v.boost); line(buf);
 		std::snprintf(buf, sizeof buf, "latG %.2f  longG %.2f  drive %.0f N  wheels %d  slip F %.2f R %.2f", t.lateralG, t.longG, t.driveForce, t.wheelsOnGround, t.frontSlip, t.rearSlip); line(buf);
 		std::snprintf(buf, sizeof buf, "progress %.1f / %.0f   lateral %.2f   hint %d", run_.progress, stage_.finishS, run_.lateral, run_.hint); line(buf);
 		std::snprintf(buf, sizeof buf, "damage eng %.2f steer %.2f susp %.2f  dirt %.2f  lights %d", car_.engineDamage, car_.steeringDamage, car_.suspensionDamage, car_.dirt, car_.lightsBroken); line(buf);

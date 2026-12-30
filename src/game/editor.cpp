@@ -1,8 +1,8 @@
 #include "game/game.h"
+#include "core/app.h"
 #include "game/stageGen.h"
 #include "core/ui.h"
 #include "core/log.h"
-#include <raymath.h>
 #include <filesystem>
 #include <cmath>
 #include <ctime>
@@ -11,10 +11,10 @@
 namespace rally {
 	namespace {
 		// Top-down editor space: mirrored x so the map reads like the in-game map.
-		Vector2 toEd(Vector2 world) { return { -world.x, -world.y }; }
-		Vector2 fromEd(Vector2 ed) { return { -ed.x, -ed.y }; }
+		pe::Vec2 toEd(pe::Vec2 world) { return { -world.x, -world.y }; }
+		pe::Vec2 fromEd(pe::Vec2 ed) { return { -ed.x, -ed.y }; }
 
-		Color surfaceColor(Surface s) {
+		pe::Color surfaceColor(Surface s) {
 			switch (s) {
 			case Surface::Tarmac: return { 90, 90, 100, 255 };
 			case Surface::Gravel: return { 190, 160, 120, 255 };
@@ -39,11 +39,11 @@ namespace rally {
 			minX = std::min(minX, p.x); maxX = std::max(maxX, p.x);
 			minZ = std::min(minZ, p.y); maxZ = std::max(maxZ, p.y);
 		}
-		Vector2 c = toEd({ (minX + maxX) * 0.5f, (minZ + maxZ) * 0.5f });
+		pe::Vec2 c = toEd({ (minX + maxX) * 0.5f, (minZ + maxZ) * 0.5f });
 		ed_.cam2d.target = c;
-		ed_.cam2d.offset = { GetScreenWidth() * 0.38f, GetScreenHeight() * 0.5f };
+		ed_.cam2d.offset = { pe::ui::screenSize().x * 0.38f, pe::ui::screenSize().y * 0.5f };
 		float span = std::max(maxX - minX, maxZ - minZ) + 100.0f;
-		ed_.cam2d.zoom = std::min(GetScreenWidth() * 0.7f, (float)GetScreenHeight()) / span;
+		ed_.cam2d.zoom = std::min(pe::ui::screenSize().x * 0.7f, (float)pe::ui::screenSize().y) / span;
 		openScreen(Screen::Editor);
 	}
 
@@ -56,50 +56,50 @@ namespace rally {
 
 	void Game::editorFrame(float dt) {
 		float s = ui::s();
-		int W = GetScreenWidth(), H = GetScreenHeight();
-		ClearBackground(Color{ 24, 28, 26, 255 });
+		int W = pe::ui::screenSize().x, H = pe::ui::screenSize().y;
+		app().window().clear(pe::Color{ 24, 28, 26, 255 });
 		EditorState& e = ed_;
 		if (e.statusTimer > 0) e.statusTimer -= dt;
 		auto status = [&](const std::string& m) { e.status = m; e.statusTimer = 4.0f; };
 
-		Rectangle panel = { W - 520 * s, 0, 520 * s, (float)H };
-		Vector2 mouse = GetMousePosition();
-		bool overPanel = CheckCollisionPointRec(mouse, panel);
+		pe::Rect panel = { W - 520 * s, 0, 520 * s, (float)H };
+		pe::Vec2 mouse = inputs().mousePosition();
+		bool overPanel = panel.contains(mouse);
 		e.cam2d.offset = { (W - panel.width) * 0.5f, H * 0.5f };
 
 		// --- View controls ---
 		if (!overPanel) {
-			float wheel = GetMouseWheelMove();
+			float wheel = inputs().wheel();
 			if (wheel != 0) {
-				Vector2 before = GetScreenToWorld2D(mouse, e.cam2d);
+				pe::Vec2 before = e.cam2d.toMap(mouse);
 				e.cam2d.zoom = std::clamp(e.cam2d.zoom * (wheel > 0 ? 1.15f : 1 / 1.15f), 0.05f, 20.0f);
-				Vector2 after = GetScreenToWorld2D(mouse, e.cam2d);
-				e.cam2d.target = Vector2Add(e.cam2d.target, Vector2Subtract(before, after));
+				pe::Vec2 after = e.cam2d.toMap(mouse);
+				e.cam2d.target = e.cam2d.target + before - after;
 			}
-			if (IsMouseButtonDown(MOUSE_BUTTON_RIGHT) || IsMouseButtonDown(MOUSE_BUTTON_MIDDLE)) {
-				Vector2 d = GetMouseDelta();
-				e.cam2d.target = Vector2Subtract(e.cam2d.target, Vector2Scale(d, 1.0f / e.cam2d.zoom));
+			if (inputs().down(pe::MouseButton::Right) || inputs().down(pe::MouseButton::Middle)) {
+				pe::Vec2 d = inputs().mouseDelta();
+				e.cam2d.target = e.cam2d.target - d * (1.0f / e.cam2d.zoom);
 			}
 		}
 		float pan = 500.0f * dt / e.cam2d.zoom;
 		if (!ui::typing()) {
-			if (IsKeyDown(KEY_W)) e.cam2d.target.y -= pan;
-			if (IsKeyDown(KEY_S) && !IsKeyDown(KEY_LEFT_CONTROL)) e.cam2d.target.y += pan;
-			if (IsKeyDown(KEY_A)) e.cam2d.target.x -= pan;
-			if (IsKeyDown(KEY_D)) e.cam2d.target.x += pan;
+			if (inputs().down(pe::Key::W)) e.cam2d.target.y -= pan;
+			if (inputs().down(pe::Key::S) && !inputs().down(pe::Key::LeftCtrl)) e.cam2d.target.y += pan;
+			if (inputs().down(pe::Key::A)) e.cam2d.target.x -= pan;
+			if (inputs().down(pe::Key::D)) e.cam2d.target.x += pan;
 		}
 
 		// --- Point editing ---
-		Vector2 mouseEd = GetScreenToWorld2D(mouse, e.cam2d);
-		Vector2 mouseWorld = fromEd(mouseEd);
+		pe::Vec2 mouseEd = e.cam2d.toMap(mouse);
+		pe::Vec2 mouseWorld = fromEd(mouseEd);
 		float pickR = 10.0f / e.cam2d.zoom;
 		int hover = -1;
 		for (int i = 0; i < (int)e.def.points.size(); ++i)
-			if (Vector2Distance(toEd(e.def.points[i]), mouseEd) < pickR) hover = i;
+			if (glm::distance(toEd(e.def.points[i]), mouseEd) < pickR) hover = i;
 		bool changed = false;
-		if (!overPanel && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+		if (!overPanel && inputs().pressed(pe::MouseButton::Left)) {
 			if (hover >= 0) { e.selected = hover; e.dragging = true; }
-			else if (IsKeyDown(KEY_LEFT_SHIFT)) {
+			else if (inputs().down(pe::Key::LeftShift)) {
 				int at = e.selected >= 0 ? e.selected + 1 : (int)e.def.points.size();
 				e.def.points.insert(e.def.points.begin() + at, mouseWorld);
 				e.selected = at;
@@ -108,10 +108,10 @@ namespace rally {
 			else e.selected = -1;
 		}
 		if (e.dragging) {
-			if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && e.selected >= 0) e.def.points[e.selected] = mouseWorld;
-			if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) { e.dragging = false; changed = true; }
+			if (inputs().down(pe::MouseButton::Left) && e.selected >= 0) e.def.points[e.selected] = mouseWorld;
+			if (inputs().released(pe::MouseButton::Left)) { e.dragging = false; changed = true; }
 		}
-		if (e.selected >= 0 && (IsKeyPressed(KEY_DELETE) || IsKeyPressed(KEY_BACKSPACE)) && e.def.points.size() > 4 && !ui::typing()) {
+		if (e.selected >= 0 && (inputs().pressed(pe::Key::Delete) || inputs().pressed(pe::Key::Backspace)) && e.def.points.size() > 4 && !ui::typing()) {
 			e.def.points.erase(e.def.points.begin() + e.selected);
 			e.selected = std::min(e.selected, (int)e.def.points.size() - 1);
 			changed = true;
@@ -121,7 +121,7 @@ namespace rally {
 		auto segmentRange = [&](float& a, float& b) {
 			if (e.selected < 0 || e.selected + 1 >= (int)e.def.points.size()) return false;
 			int hint = -1;
-			Vector2 p0 = e.def.points[e.selected], p1 = e.def.points[e.selected + 1];
+			pe::Vec2 p0 = e.def.points[e.selected], p1 = e.def.points[e.selected + 1];
 			a = e.preview.project({ p0.x, 0, p0.y }, hint);
 			hint = -1;
 			b = e.preview.project({ p1.x, 0, p1.y }, hint);
@@ -129,15 +129,15 @@ namespace rally {
 			return true;
 		};
 		if (!ui::typing()) {
-			if (IsKeyPressed(KEY_LEFT_BRACKET)) { e.def.width = std::max(4.5f, e.def.width - 0.5f); changed = true; }
-			if (IsKeyPressed(KEY_RIGHT_BRACKET)) { e.def.width = std::min(10.0f, e.def.width + 0.5f); changed = true; }
+			if (inputs().pressed(pe::Key::LeftBracket)) { e.def.width = std::max(4.5f, e.def.width - 0.5f); changed = true; }
+			if (inputs().pressed(pe::Key::RightBracket)) { e.def.width = std::min(10.0f, e.def.width + 0.5f); changed = true; }
 			for (int k = 0; k < (int)Surface::Count; ++k) {
-				if (IsKeyPressed(KEY_ONE + k)) {
+				if (inputs().pressed((pe::Key)((int)pe::Key::Num1 + k))) {
 					float a, b;
 					if (segmentRange(a, b)) { e.def.surfaceSegments.push_back({ a, b, (Surface)k }); changed = true; status(std::string("Segment surface: ") + surfaceProps((Surface)k).name); }
 				}
 			}
-			if (IsKeyPressed(KEY_B)) {
+			if (inputs().pressed(pe::Key::B)) {
 				float a, b;
 				if (segmentRange(a, b)) {
 					auto it = std::find_if(e.def.bridges.begin(), e.def.bridges.end(), [&](const Range& r) { return r.from < b && r.to > a; });
@@ -145,15 +145,15 @@ namespace rally {
 					changed = true;
 				}
 			}
-			if (IsKeyPressed(KEY_J) && e.selected >= 0) {
+			if (inputs().pressed(pe::Key::J) && e.selected >= 0) {
 				int hint = -1;
-				Vector2 p = e.def.points[e.selected];
+				pe::Vec2 p = e.def.points[e.selected];
 				float at = e.preview.project({ p.x, 0, p.y }, hint);
 				auto it = std::find_if(e.def.jumps.begin(), e.def.jumps.end(), [&](const JumpDef& j) { return std::fabs(j.at - at) < 20; });
 				if (it != e.def.jumps.end()) e.def.jumps.erase(it); else e.def.jumps.push_back({ at, 1.3f });
 				changed = true;
 			}
-			if (IsKeyPressed(KEY_S) && IsKeyDown(KEY_LEFT_CONTROL)) {
+			if (inputs().pressed(pe::Key::S) && inputs().down(pe::Key::LeftCtrl)) {
 				bool ok = saveStageDef(e.path, e.def);
 				std::string src = "../" + e.path;
 				if (std::filesystem::exists(std::filesystem::path(src).parent_path())) saveStageDef(src, e.def);
@@ -165,48 +165,44 @@ namespace rally {
 		if (changed) { e.dirty = true; editorRebuildPreview(); }
 
 		// --- Draw map ---
-		BeginMode2D(e.cam2d);
-		float lw = std::max(1.5f / e.cam2d.zoom, e.def.width);
+		const auto onMap = [&](pe::Vec2 world) { return e.cam2d.toScreen(toEd(world)); };
+		float lw = std::max(1.5f, e.def.width * e.cam2d.zoom);
 		// Grid.
 		float grid = 100.0f;
-		Vector2 tl = GetScreenToWorld2D({ 0, 0 }, e.cam2d), br = GetScreenToWorld2D({ (float)W, (float)H }, e.cam2d);
-		for (float gx = std::floor(tl.x / grid) * grid; gx < br.x; gx += grid) DrawLineV({ gx, tl.y }, { gx, br.y }, Color{ 40, 46, 42, 255 });
-		for (float gy = std::floor(tl.y / grid) * grid; gy < br.y; gy += grid) DrawLineV({ tl.x, gy }, { br.x, gy }, Color{ 40, 46, 42, 255 });
+		pe::Vec2 tl = e.cam2d.toMap({ 0, 0 }), br = e.cam2d.toMap({ (float)W, (float)H });
+		for (float gx = std::floor(tl.x / grid) * grid; gx < br.x; gx += grid) shapes::line(e.cam2d.toScreen({ gx, tl.y }), e.cam2d.toScreen({ gx, br.y }), 1.0f, pe::Color{ 40, 46, 42, 255 });
+		for (float gy = std::floor(tl.y / grid) * grid; gy < br.y; gy += grid) shapes::line(e.cam2d.toScreen({ tl.x, gy }), e.cam2d.toScreen({ br.x, gy }), 1.0f, pe::Color{ 40, 46, 42, 255 });
 		const auto& S = e.preview.samples;
 		for (size_t i = 2; i < S.size(); i += 2) {
-			Color c = surfaceColor(S[i].surface);
+			pe::Color c = surfaceColor(S[i].surface);
 			if (S[i].bridge) c = { 90, 150, 230, 255 };
-			DrawLineEx(toEd({ S[i - 2].pos.x, S[i - 2].pos.z }), toEd({ S[i].pos.x, S[i].pos.z }), lw, c);
+			shapes::line(onMap({ S[i - 2].pos.x, S[i - 2].pos.z }), onMap({ S[i].pos.x, S[i].pos.z }), lw, c);
 		}
 		// Control polygon & points.
 		for (size_t i = 1; i < e.def.points.size(); ++i)
-			DrawLineEx(toEd(e.def.points[i - 1]), toEd(e.def.points[i]), 1.0f / e.cam2d.zoom, Color{ 255, 255, 255, 60 });
+			shapes::line(onMap(e.def.points[i - 1]), onMap(e.def.points[i]), 1.0f, pe::Color{ 255, 255, 255, 60 });
 		for (int i = 0; i < (int)e.def.points.size(); ++i) {
-			Color c = i == e.selected ? ui::kAccent : i == hover ? WHITE : Color{ 220, 220, 220, 200 };
-			DrawCircleV(toEd(e.def.points[i]), 6.0f / e.cam2d.zoom, c);
+			pe::Color c = i == e.selected ? ui::kAccent : i == hover ? pe::Color{} : pe::Color{ 220, 220, 220, 200 };
+			pe::ui::canvas().circle(onMap(e.def.points[i]), 6.0f, c);
 		}
 		for (auto& j : e.def.jumps) {
 			RoadSample r = e.preview.sampleAt(j.at);
-			DrawCircleV(toEd({ r.pos.x, r.pos.z }), 9.0f / e.cam2d.zoom, Color{ 230, 90, 200, 220 });
+			pe::ui::canvas().circle(onMap({ r.pos.x, r.pos.z }), 9.0f, pe::Color{ 230, 90, 200, 220 });
 		}
-		auto mark = [&](float sPos, Color c) { RoadSample r = e.preview.sampleAt(sPos); DrawCircleV(toEd({ r.pos.x, r.pos.z }), 11.0f / e.cam2d.zoom, c); };
+		auto mark = [&](float sPos, pe::Color c) { RoadSample r = e.preview.sampleAt(sPos); pe::ui::canvas().circle(onMap({ r.pos.x, r.pos.z }), 11.0f, c); };
 		mark(e.preview.startS, { 40, 200, 80, 255 });
 		for (float sp : e.preview.splitS) mark(sp, { 255, 190, 30, 255 });
 		mark(e.preview.finishS, { 230, 50, 50, 255 });
 		for (int i = 0; i < (int)e.previewNotes.size(); ++i) {
 			const PaceNote& n = e.previewNotes[i];
 			RoadSample r = e.preview.sampleAt(n.s);
-			Vector2 p = toEd({ r.pos.x, r.pos.z });
+			pe::Vec2 p = onMap({ r.pos.x, r.pos.z });
 			bool sel = i == e.selectedNote;
-			DrawCircleV(p, (sel ? 8.0f : 4.0f) / e.cam2d.zoom, sel ? ui::kAccent : Color{ 120, 200, 255, 255 });
+			pe::ui::canvas().circle(p, sel ? 8.0f : 4.0f, sel ? ui::kAccent : pe::Color{ 120, 200, 255, 255 });
 			if (e.cam2d.zoom > 0.6f || sel) {
-				Vector2 sp = GetWorldToScreen2D(p, e.cam2d);
-				EndMode2D();
-				ui::text(noteText(n, false), sp.x + 8, sp.y - 10, 16, sel ? ui::kAccent : Color{ 200, 230, 255, 255 });
-				BeginMode2D(e.cam2d);
+				ui::text(noteText(n, false), p.x + 8, p.y - 10, 16, sel ? ui::kAccent : pe::Color{ 200, 230, 255, 255 });
 			}
 		}
-		EndMode2D();
 
 		// --- Side panel ---
 		ui::panel(panel, ui::kBg);
@@ -265,7 +261,7 @@ namespace rally {
 				uint32_t bits[] = { MOD_LONG, MOD_TIGHTENS, MOD_OPENS, MOD_DONTCUT, MOD_CAUTION, MOD_OVERCREST };
 				for (int i = 0; i < 6; ++i) {
 					bool on = (n.mods & bits[i]) != 0;
-					Rectangle r = { x + (i % 2) * w * 0.52f, y + (i / 2) * (h + 6 * s), w * 0.48f, h };
+					pe::Rect r = { x + (i % 2) * w * 0.52f, y + (i / 2) * (h + 6 * s), w * 0.48f, h };
 					if (ui::toggle(r, modName(bits[i]), on)) { setMods(on ? (n.mods | bits[i]) : (n.mods & ~bits[i])); changed = true; }
 				}
 				y += 3 * (h + 6 * s);

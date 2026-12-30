@@ -3,7 +3,7 @@ First person rally co-op.
 
 A co-op rally game: **one player drives, the other navigates.** The navigator
 has the pace notes and the stage map; the driver only sees what the navigator
-calls. Built in C++ on raylib, reusing the engine pieces from Prairie
+calls. Built in C++ on The Prarie Engine 1.0 (SDL3, OpenGL), with pieces from Prairie
 (rigid-body physics, ENet networking, build setup, tree/rock models).
 
 **Version 1.0.0** - 25 stages in 5 rally events, 3 cars (AWD / RWD / FWD), gravel / tarmac / snow / mixed, clear / overcast / rain, day / dusk / night, single stages or a full rally, steering-wheel force feedback and gamepad rumble.
@@ -88,13 +88,13 @@ Windows (MinGW, the same toolchain as Prairie):
 ```bat
 build.bat            :: or "build.bat console" to keep a log console
 ```
-Needs `C:\w64devkit` (GCC) and CMake (`C:\cmake` or on PATH). The output is
-`build\2Fast2Rally.exe`, with `res\` copied next to it.
+Needs `C:\w64devkit` (GCC), CMake (`C:\cmake` or on PATH) and The Prarie Engine 1.0
+in the folder next to this one (or `-DPRARIE_ENGINE_DIR=...`). The output is
+`build\2Fast2Rally.exe`, with `SDL3.dll` and `res\` copied next to it.
 
 Release zip: `package.bat` produces `dist\2Fast2Rally-v<version>-win64.zip` (version set in `package.bat`, matching `CMakeLists.txt`).
 
-Linux/macOS: `cmake -S . -B build && cmake --build build` (raylib is fetched
-automatically if it isn't installed).
+Linux/macOS: `cmake -S . -B build && cmake --build build` (not tried since the move to engine 1.0).
 
 ## Career
 Main menu -> **Career**. You get a used car and some money; the garage is where you keep it alive.
@@ -128,13 +128,14 @@ Save file: `saves/career.json`.
 2Fast2Rally.exe --selftest --rally --car 2 --shots rally   (AI drives the full rally)
 2Fast2Rally.exe --screens                                (screenshots every menu screen)
 ```
-The AI drives a full stage, writes `logs/NAME.log` (progress, speed, FPS) and
+Add `--hidden` for no window and no sound. The AI drives a full stage, writes `logs/NAME.log` (progress, speed, FPS) and
 screenshots, then exits. Crashes write `logs/crash-*.txt` with a stack trace.
 
 ## Code layout
 ```
-src/core/   physicsEngine (from Prairie), networkManager (from Prairie), audioSynth,
-            input, settings, ui, log, crashHandler, noise
+src/core/   physicsEngine (from Prairie), audioSynth, input, settings, ui, noise, app (engine
+            shortcuts), flat (unlit per-frame shapes), audio, maths, shapes. The window,
+            renderer, sound, networking, force feedback, log and crash reports are the engine's
 src/game/   vehicle (raycast suspension + tyre model), stage (spline road, terrain,
             props), stageGen, paceNotes, voice, sfx, world (renderer), carRender,
             particles, tyreMarks, session (co-op protocol), leaderboard, game* (screens), editor

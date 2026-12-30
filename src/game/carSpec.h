@@ -1,5 +1,6 @@
 #pragma once
-#include <raylib.h>
+#include <pe/math/types.h>
+#include <pe/math/color.h>
 #include <string>
 #include <vector>
 
@@ -19,7 +20,7 @@ namespace rally {
 		float frontTorqueShare = 0.45f;   // AWD only
 
 		float mass = 1250.0f;
-		Vector3 halfExtents = { 0.88f, 0.33f, 2.1f };  // physics box
+		pe::Vec3 halfExtents = { 0.88f, 0.33f, 2.1f };  // physics box
 		float rollInertiaScale = 1.6f;    // extra roll inertia for stability
 		float yawInertiaScale = 1.0f;
 
@@ -46,7 +47,7 @@ namespace rally {
 
 		// Engine / gearbox
 		float idleRpm = 950.0f, redline = 7400.0f;
-		std::vector<Vector2> torqueCurve; // (rpm, Nm)
+		std::vector<pe::Vec2> torqueCurve; // (rpm, Nm)
 		int cylinders = 4;
 		bool turbo = true;
 		std::vector<float> gears = { 3.2f, 2.15f, 1.6f, 1.25f, 1.0f, 0.84f };
@@ -73,14 +74,14 @@ namespace rally {
 		float downforce = 0.25f;          // F = c * v^2
 
 		// Look
-		Color bodyColor = { 230, 230, 235, 255 };
-		Color stripeColor = { 220, 40, 40, 255 };
-		Color accentColor = { 30, 60, 160, 255 };
+		pe::Color bodyColor = { 230, 230, 235, 255 };
+		pe::Color stripeColor = { 220, 40, 40, 255 };
+		pe::Color accentColor = { 30, 60, 160, 255 };
 		int number = 7;
 		int style = 0;                    // body: 0 hatch, 1 wedge, 2 supermini, 3 saloon, 4 Group B, 5 mini, 6 WRC, 7 70s saloon, 8 raid 4x4
 		int livery = 0;                   // 0 stripes, 1 two-tone, 2 diagonal sweep, 3 racing stripes
-		Color roofColor = { 0, 0, 0, 0 }; // alpha 0 = body colour
-		Color rimColor = { 200, 200, 205, 255 };
+		pe::Color roofColor = { 0, 0, 0, 0 }; // alpha 0 = body colour
+		pe::Color rimColor = { 200, 200, 205, 255 };
 
 		float torqueAt(float rpm) const;
 		float maxTorque() const;

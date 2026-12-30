@@ -5,30 +5,30 @@
 namespace rally {
 	namespace {
 		constexpr float kG = 9.81f;
-		constexpr float kRadToRpm = 60.0f / (2.0f * PI);
+		constexpr float kRadToRpm = 60.0f / (2.0f * maths::kPi);
 
-		Vector3 add(Vector3 a, Vector3 b) { return Vector3Add(a, b); }
-		Vector3 sub(Vector3 a, Vector3 b) { return Vector3Subtract(a, b); }
-		Vector3 scale(Vector3 v, float s) { return Vector3Scale(v, s); }
-		float dot(Vector3 a, Vector3 b) { return Vector3DotProduct(a, b); }
-		Vector3 cross(Vector3 a, Vector3 b) { return Vector3CrossProduct(a, b); }
+		pe::Vec3 add(pe::Vec3 a, pe::Vec3 b) { return a + b; }
+		pe::Vec3 sub(pe::Vec3 a, pe::Vec3 b) { return a - b; }
+		pe::Vec3 scale(pe::Vec3 v, float s) { return v * s; }
+		float dot(pe::Vec3 a, pe::Vec3 b) { return glm::dot(a, b); }
+		pe::Vec3 cross(pe::Vec3 a, pe::Vec3 b) { return glm::cross(a, b); }
 
 		float signf(float v) { return v < 0.0f ? -1.0f : 1.0f; }
 
-		Vector3 groundNormal(const Ground& g, float x, float z) {
+		pe::Vec3 groundNormal(const Ground& g, float x, float z) {
 			const float e = 0.4f;
 			float hL = g.heightAt(x - e, z), hR = g.heightAt(x + e, z);
 			float hD = g.heightAt(x, z - e), hU = g.heightAt(x, z + e);
-			return Vector3Normalize({ (hL - hR) / (2 * e), 1.0f, (hD - hU) / (2 * e) });
+			return maths::unit(pe::Vec3{ (hL - hR) / (2 * e), 1.0f, (hD - hU) / (2 * e) });
 		}
 	}
 
-	void Vehicle::init(PhysicsEngine& physics, const CarSpec& spec, Vector3 pos, float yaw) {
+	void Vehicle::init(PhysicsEngine& physics, const CarSpec& spec, pe::Vec3 pos, float yaw) {
 		physics_ = &physics;
 		PhysicsEngine::Body b;
 		b.halfExtents = spec.halfExtents;
 		b.position = pos;
-		b.orientation = QuaternionFromAxisAngle({ 0, 1, 0 }, yaw);
+		b.orientation = maths::spin({ 0, 1, 0 }, yaw);
 		b.friction = 0.45f;
 		b.restitution = 0.05f;
 		b.kind = PhysicsEngine::KIND_VEHICLE;
@@ -54,8 +54,8 @@ namespace rally {
 		PhysicsEngine::Body* b = physics_->getBody(body_);
 		b->halfExtents = spec.halfExtents;
 		physics_->setBoxMass(body_, spec.mass);
-		b->invInertiaLocal.m5 /= std::max(0.1f, spec.yawInertiaScale);
-		b->invInertiaLocal.m10 /= std::max(0.1f, spec.rollInertiaScale);
+		b->invInertiaLocal[1][1] /= std::max(0.1f, spec.yawInertiaScale);
+		b->invInertiaLocal[2][2] /= std::max(0.1f, spec.rollInertiaScale);
 
 		// Wheel 0 FL, 1 FR, 2 RL, 3 RR. Local +x is the car's LEFT side
 		// (y up, z forward, right-handed).
@@ -84,17 +84,17 @@ namespace rally {
 		};
 	}
 
-	void Vehicle::resetTo(Vector3 pos, float yaw) {
+	void Vehicle::resetTo(pe::Vec3 pos, float yaw) {
 		if (!physics_ || body_ < 0) return;
 		PhysicsEngine::Body* b = physics_->getBody(body_);
 		b->position = pos;
-		b->orientation = QuaternionFromAxisAngle({ 0, 1, 0 }, yaw);
+		b->orientation = maths::spin({ 0, 1, 0 }, yaw);
 		b->linearVelocity = { 0, 0, 0 };
 		b->angularVelocity = { 0, 0, 0 };
 		for (Wheel& w : wheels_) { w.compression = w.prevCompression = 0.0f; w.spinRate = 0; w.contact = false; }
 		gear_ = transmission == 0 ? 1 : 0;
 		rpm_ = spec_.idleRpm;
-		engineOmega_ = spec_.idleRpm * (2.0f * PI / 60.0f);
+		engineOmega_ = spec_.idleRpm * (2.0f * maths::kPi / 60.0f);
 		engineRunning_ = true;
 		clutchEngage_ = transmission == 2 ? 1.0f : 0.0f;
 		shiftTimer_ = 0.0f;
@@ -104,12 +104,12 @@ namespace rally {
 		prevVelocity_ = { 0, 0, 0 };
 	}
 
-	Vector3 Vehicle::position() const { auto* b = physics_->getBody(body_); return b ? b->position : Vector3{}; }
-	Quaternion Vehicle::rotation() const { auto* b = physics_->getBody(body_); return b ? b->orientation : QuaternionIdentity(); }
-	Vector3 Vehicle::velocity() const { auto* b = physics_->getBody(body_); return b ? b->linearVelocity : Vector3{}; }
-	Vector3 Vehicle::forward() const { return rotateVec(rotation(), { 0, 0, 1 }); }
-	Vector3 Vehicle::up() const { return rotateVec(rotation(), { 0, 1, 0 }); }
-	Vector3 Vehicle::right() const { return rotateVec(rotation(), { -1, 0, 0 }); }
+	pe::Vec3 Vehicle::position() const { auto* b = physics_->getBody(body_); return b ? b->position : pe::Vec3{}; }
+	pe::Quat Vehicle::rotation() const { auto* b = physics_->getBody(body_); return b ? b->orientation : pe::Quat(1.0f, 0.0f, 0.0f, 0.0f); }
+	pe::Vec3 Vehicle::velocity() const { auto* b = physics_->getBody(body_); return b ? b->linearVelocity : pe::Vec3{}; }
+	pe::Vec3 Vehicle::forward() const { return rotateVec(rotation(), { 0, 0, 1 }); }
+	pe::Vec3 Vehicle::up() const { return rotateVec(rotation(), { 0, 1, 0 }); }
+	pe::Vec3 Vehicle::right() const { return rotateVec(rotation(), { -1, 0, 0 }); }
 	float Vehicle::speed() const { return dot(velocity(), forward()); }
 	bool Vehicle::upsideDown() const { return up().y < 0.15f; }
 
@@ -225,12 +225,12 @@ namespace rally {
 	void Vehicle::update(float dt, const DriveInput& in, const Ground& ground) {
 		PhysicsEngine::Body* b = physics_->getBody(body_);
 		if (!b) return;
-		const Quaternion q = b->orientation;
-		const Vector3 pos = b->position;
-		const Vector3 fwd = rotateVec(q, { 0, 0, 1 });
-		const Vector3 upV = rotateVec(q, { 0, 1, 0 });
+		const pe::Quat q = b->orientation;
+		const pe::Vec3 pos = b->position;
+		const pe::Vec3 fwd = rotateVec(q, { 0, 0, 1 });
+		const pe::Vec3 upV = rotateVec(q, { 0, 1, 0 });
 		const float fwdSpeed = dot(b->linearVelocity, fwd);
-		const float absSpeed = Vector3Length(b->linearVelocity);
+		const float absSpeed = glm::length(b->linearVelocity);
 
 		// --- Steering ---
 		float lockScale = 1.0f;
@@ -244,7 +244,7 @@ namespace rally {
 			steer_ += std::clamp(in.steer - steer_, -maxStep, maxStep);
 			lockScale = 1.0f + (spec_.steerSpeedReduction - 1.0f) * std::clamp(std::fabs(fwdSpeed) / 35.0f, 0.0f, 1.0f);
 		}
-		steerAngle_ = steer_ * spec_.maxSteerDeg * DEG2RAD * lockScale + steeringDamage * 0.06f + mech.steerPull
+		steerAngle_ = steer_ * spec_.maxSteerDeg * maths::kDegToRad * lockScale + steeringDamage * 0.06f + mech.steerPull
 			+ mech.steerWobble * std::sin(tele_.distance * 1.7f) * std::min(1.0f, absSpeed / 15.0f);
 
 		// --- Gearbox & pedals ---
@@ -368,9 +368,9 @@ namespace rally {
 		}
 
 		// --- Aero & damping ---
-		Vector3 v = b->linearVelocity;
-		Vector3 drag = scale(v, -spec_.dragCoeff * absSpeed);
-		Vector3 down = scale(upV, -spec_.downforce * fwdSpeed * fwdSpeed);
+		pe::Vec3 v = b->linearVelocity;
+		pe::Vec3 drag = scale(v, -spec_.dragCoeff * absSpeed);
+		pe::Vec3 down = scale(upV, -spec_.downforce * fwdSpeed * fwdSpeed);
 		physics_->applyImpulseAtPoint(body_, scale(add(drag, down), dt), pos);
 
 		int grounded = 0;
@@ -382,7 +382,7 @@ namespace rally {
 		// Gentle self-righting when tipped on its side at low speed - keeps
 		// the car from getting beached on a door after a slow-speed roll.
 		if (antiFlip && grounded <= 1 && upV.y < 0.55f && absSpeed < 6.0f) {
-			Vector3 axis = cross(upV, { 0, 1, 0 });
+			pe::Vec3 axis = cross(upV, { 0, 1, 0 });
 			b->angularVelocity = add(b->angularVelocity, scale(axis, 2.2f * dt));
 		}
 
@@ -396,10 +396,10 @@ namespace rally {
 
 	void Vehicle::computeWheelForces(float dt, const DriveInput& in, const Ground& ground, float driveForceTotal, float brakePedal) {
 		PhysicsEngine::Body* b = physics_->getBody(body_);
-		const Quaternion q = b->orientation;
-		const Vector3 pos = b->position;
-		const Vector3 upV = rotateVec(q, { 0, 1, 0 });
-		const Vector3 dir = scale(upV, -1.0f);
+		const pe::Quat q = b->orientation;
+		const pe::Vec3 pos = b->position;
+		const pe::Vec3 upV = rotateVec(q, { 0, 1, 0 });
+		const pe::Vec3 dir = scale(upV, -1.0f);
 		const float L = spec_.restLength + spec_.wheelRadius;
 
 		// Pass 1: raycasts & compression.
@@ -407,12 +407,12 @@ namespace rally {
 		for (int i = 0; i < 4; ++i) {
 			Wheel& w = wheels_[i];
 			w.prevCompression = w.compression;
-			Vector3 mount = add(pos, rotateVec(q, w.mountLocal));
+			pe::Vec3 mount = add(pos, rotateVec(q, w.mountLocal));
 			w.contact = false;
 			if (dir.y < -0.3f && !(mech.wheelOff & (1 << i))) {
 				float t = (mount.y - ground.heightAt(mount.x, mount.z)) / -dir.y;
 				for (int it = 0; it < 3; ++it) {
-					Vector3 p = add(mount, scale(dir, t));
+					pe::Vec3 p = add(mount, scale(dir, t));
 					t = (mount.y - ground.heightAt(p.x, p.z)) / -dir.y;
 				}
 				if (t < L && t > -0.6f) {
@@ -461,19 +461,19 @@ namespace rally {
 
 			float Fs = springForce[i];
 			physics_->applyImpulseAtPoint(body_, scale(upV, Fs * dt), w.contactPoint);
-			Vector3 n = w.contactNormal;
+			pe::Vec3 n = w.contactNormal;
 			float Fz = Fs * std::max(0.2f, dot(upV, n));
 			w.load = Fz;
 
 			// Wheel heading, projected onto the ground plane.
 			float a = w.front ? -steerAngle_ : 0.0f; // +steer = right = toward -x
-			Vector3 headLocal = { std::sin(a), 0.0f, std::cos(a) };
-			Vector3 head = rotateVec(q, headLocal);
-			Vector3 fwdG = Vector3Normalize(sub(head, scale(n, dot(head, n))));
-			Vector3 sideG = cross(n, fwdG); // points to the car's left
+			pe::Vec3 headLocal = { std::sin(a), 0.0f, std::cos(a) };
+			pe::Vec3 head = rotateVec(q, headLocal);
+			pe::Vec3 fwdG = maths::unit(sub(head, scale(n, dot(head, n))));
+			pe::Vec3 sideG = cross(n, fwdG); // points to the car's left
 
-			Vector3 r = sub(w.contactPoint, pos);
-			Vector3 vPoint = add(b->linearVelocity, cross(b->angularVelocity, r));
+			pe::Vec3 r = sub(w.contactPoint, pos);
+			pe::Vec3 vPoint = add(b->linearVelocity, cross(b->angularVelocity, r));
 			float vLong = dot(vPoint, fwdG);
 			float vLat = dot(vPoint, sideG);
 
@@ -537,7 +537,7 @@ namespace rally {
 			float peak = spec_.peakSlipAngle * sp.slipScale;
 			float x = std::fabs(slipAngle) / peak;
 			float slide = std::min(1.0f, spec_.slideGrip * sp.slideGrip);
-			float curve = x < 1.0f ? std::sin(x * PI * 0.5f) : 1.0f - (1.0f - slide) * std::min(1.0f, (x - 1.0f) / 1.5f);
+			float curve = x < 1.0f ? std::sin(x * maths::kPi * 0.5f) : 1.0f - (1.0f - slide) * std::min(1.0f, (x - 1.0f) / 1.5f);
 			float usage = std::min(1.0f, std::fabs(Fx) / std::max(1.0f, maxF));
 			latCap = std::min(latCap, std::sqrt(std::max(0.08f, 1.0f - usage * usage)));
 			float Fy = -signf(slipAngle) * curve * maxF * latCap;
@@ -556,7 +556,7 @@ namespace rally {
 			w.latForce = Fy;
 
 			float h = dot(sub(pos, w.contactPoint), upV) * spec_.tireForceHeight;
-			Vector3 applyAt = add(w.contactPoint, scale(upV, h));
+			pe::Vec3 applyAt = add(w.contactPoint, scale(upV, h));
 			physics_->applyImpulseAtPoint(body_, scale(add(scale(fwdG, Fx), scale(sideG, Fy)), dt), applyAt);
 
 			// Visual/audio slip measure.
@@ -576,18 +576,18 @@ namespace rally {
 	void Vehicle::postStep(float dt) {
 		PhysicsEngine::Body* b = physics_->getBody(body_);
 		if (!b) return;
-		const Quaternion q = b->orientation;
-		Vector3 v = b->linearVelocity;
+		const pe::Quat q = b->orientation;
+		pe::Vec3 v = b->linearVelocity;
 
 		// --- Impacts: velocity change the contact solver applied this tick ---
-		Vector3 dv = sub(v, prevVelocity_);
+		pe::Vec3 dv = sub(v, prevVelocity_);
 		dv.y += 9.81f * dt; // remove gravity
-		float impact = Vector3Length(dv);
+		float impact = glm::length(dv);
 		if (impact > 2.8f) {
 			lastImpact = impact;  // sound / particles
-			lastImpactLocal = Vector3RotateByQuaternion(dv, QuaternionInvert(q));
+			lastImpactLocal = glm::inverse(q) * dv;
 			++impactCount;
-			Vector3 local = Vector3RotateByQuaternion(dv, QuaternionInvert(q));
+			pe::Vec3 local = glm::inverse(q) * dv;
 			// Damage only from hits into the car's front/back/sides - landings
 			// and bottoming out (mostly vertical) don't break anything.
 			float hit = std::sqrt(local.x * local.x + local.z * local.z);
@@ -605,14 +605,14 @@ namespace rally {
 			// Only really heavy landings hurt the suspension.
 			if (std::fabs(local.y) > 9.0f) suspensionDamage = std::min(1.0f, suspensionDamage + (std::fabs(local.y) - 9.0f) * 0.01f);
 		}
-		Vector3 accel = scale(sub(v, prevVelocity_), 1.0f / dt);
-		Vector3 rightV = rotateVec(q, { -1, 0, 0 });
-		Vector3 fwdV = rotateVec(q, { 0, 0, 1 });
+		pe::Vec3 accel = scale(sub(v, prevVelocity_), 1.0f / dt);
+		pe::Vec3 rightV = rotateVec(q, { -1, 0, 0 });
+		pe::Vec3 fwdV = rotateVec(q, { 0, 0, 1 });
 		tele_.lateralG += (dot(accel, rightV) / 9.81f - tele_.lateralG) * 0.1f;
 		tele_.longG += (dot(accel, fwdV) / 9.81f - tele_.longG) * 0.1f;
 
 		// --- Dirt builds up on loose surfaces ---
-		float spd = Vector3Length(v);
+		float spd = glm::length(v);
 		int loose = 0;
 		for (const Wheel& w : wheels_) if (w.contact && surfaceProps(w.surface).loose) ++loose;
 		dirt = std::min(1.0f, dirt + dt * spd * 0.00045f * loose * 0.25f);

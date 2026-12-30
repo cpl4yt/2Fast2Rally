@@ -1,5 +1,7 @@
 #pragma once
-#include <raylib.h>
+#include <pe/math/types.h>
+#include <pe/math/color.h>
+#include <pe/core/app.h>
 #include <string>
 #include <vector>
 #include <deque>
@@ -47,7 +49,10 @@ namespace rally {
 		bool hTest = false;           // self test: scripted H-pattern + clutch driver
 		bool carShots = false;        // screenshot every car on the menu turntable
 		bool gallery = false;         // marketing screenshots: many scenes x camera angles
+		bool hidden = false;          // no window and no sound, for automated runs
 		bool hires = false;           // automated runs at 1920x1080
+		// Runs by itself, then exits.
+		bool automated() const { return selfTest || menuShot || netHost || netJoin || screens || carShots || gallery || garageShots; }
 		int galleryPart = 0, galleryParts = 1; // split the gallery across processes
 	};
 
@@ -93,7 +98,7 @@ namespace rally {
 		int earlyCalls = 0, goodCalls = 0, lateCalls = 0, missedCalls = 0;
 		std::string message;
 		float messageTimer = 0;
-		Color messageColor = WHITE;
+		pe::Color messageColor = pe::Color{};
 		int rank = 0;
 		bool recorded = false;
 		// Audio/visual event counters (also replicated to the navigator).
@@ -101,13 +106,17 @@ namespace rally {
 		float impactStrength = 0;
 	};
 
-	class Game {
+	class Game : public pe::App {
 	public:
-		bool init(const AutoOptions& opts);
-		void run();
-		void shutdown();
+		explicit Game(const AutoOptions& opts);
 
 	private:
+		bool onInit() override;
+		void onUpdate(float dt) override { frameDt_ = dt; }
+		void onRender() override { frame(frameDt_); }
+		void onShutdown() override;
+		float frameDt_ = 0;
+
 		// --- frame ---
 		void frame(float dt);
 		void pollNetwork();
@@ -144,19 +153,19 @@ namespace rally {
 		void sendCarState();
 		void receiveCarState(const CarStatePacket& p);
 		const CarVisual& displayCar() const;
-		void setMessage(const std::string& m, Color c, float t = 2.5f);
+		void setMessage(const std::string& m, pe::Color c, float t = 2.5f);
 		void drawStage3D(float dt);
 
 		// --- HUD (gameHud.cpp) ---
 		void drawHud();
 		void drawDriverHud();
-		void drawDashboard(const CarVisual& v, const CarSpec& spec, Rectangle area, float s);
+		void drawDashboard(const CarVisual& v, const CarSpec& spec, pe::Rect area, float s);
 		bool cockpitCluster() const { return run_.role == Role::Driver && camMode_ == 3 && galleryCam_ < 0; }
-		RenderTexture2D dashRT_{};
+		pe::RenderTarget dashRT_{};
 		void drawNavigatorHud();
-		void drawNoteIcon(const PaceNote& n, Rectangle r, float alpha, bool highlight);
-		void drawNoteTimeline(Rectangle r);
-		void drawPaceBook(Rectangle r);
+		void drawNoteIcon(const PaceNote& n, pe::Rect r, float alpha, bool highlight);
+		void drawNoteTimeline(pe::Rect r);
+		void drawPaceBook(pe::Rect r);
 		void drawPauseMenu();
 		void drawResults();
 		void drawCountdown();
@@ -177,7 +186,6 @@ namespace rally {
 		AutoOptions auto_;
 		Screen screen_ = Screen::MainMenu;
 		Screen settingsReturn_ = Screen::MainMenu;
-		bool quit_ = false;
 
 		World world_;
 		Stage stage_;
@@ -196,7 +204,7 @@ namespace rally {
 			if (sfx_.has(name)) sfx_.play(name, settings().effectsVolume);
 			else if (fallback) fallback();
 		}
-		Texture2D logo_{};          // res/logo.png, replaces the text title if present
+		pe::Texture logo_{};          // res/logo.png, replaces the text title if present
 
 		std::vector<CarSpec> cars_;
 		std::vector<StageDef> stageDefs_;
@@ -251,7 +259,7 @@ namespace rally {
 		bool garageMsgGood_ = true;
 		float garageMsgTimer_ = 0;
 		float garageYaw_ = 0.9f, garagePitch_ = 0.35f, garageDist_ = 6.0f, garageCamDist_ = 6.0f;
-		Vector3 garageTarget_{ 0, 0.6f, 0 };
+		pe::Vec3 garageTarget_{ 0, 0.6f, 0 };
 		std::string pendingShot_;
 		bool firstRun_ = false;
 		int qaStep_ = 0;
@@ -262,12 +270,12 @@ namespace rally {
 		bool soloAsNavigator_ = false;
 
 		// Camera
-		Camera3D cam_{};
+		pe::Camera cam_{};
 		int camMode_ = 0;           // driver: 0 chase, 1 near chase, 2 bonnet, 3 cockpit
 		int navView_ = 0;           // navigator: 0 co-driver seat, 1 chase, 2 map, 3 pace book
-		Vector3 camPos_{}, camLook_{};
+		pe::Vec3 camPos_{}, camLook_{};
 		// In-car head movement (spring-damper on the car's acceleration + shake).
-		Vector3 headPrevVel_{}, headOff_{}, headVel_{}, headJitter_{};
+		pe::Vec3 headPrevVel_{}, headOff_{}, headVel_{}, headJitter_{};
 		float headShake_ = 0;
 		uint16_t headSeenImpact_ = 0;
 		float fadeIn_ = 0;          // black fade over the first moment of a stage
@@ -312,6 +320,7 @@ namespace rally {
 
 		// Menu background
 		float menuSpin_ = 0;
+		pe::Mesh menuGround_;
 		CarVisual menuVisual_{};
 
 		// Editor state
@@ -319,7 +328,13 @@ namespace rally {
 			int stage = 0;
 			StageDef def;
 			std::string path;
-			Camera2D cam2d{};
+			// What part of the map shows: `target` sits at `offset` on the screen.
+			struct View {
+				pe::Vec2 offset{}, target{};
+				float zoom = 1.0f;
+				pe::Vec2 toMap(pe::Vec2 screen) const { return (screen - offset) / zoom + target; }
+				pe::Vec2 toScreen(pe::Vec2 map) const { return (map - target) * zoom + offset; }
+			} cam2d;
 			int selected = -1;
 			bool dragging = false;
 			bool dirty = false;

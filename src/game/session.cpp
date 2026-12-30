@@ -1,11 +1,9 @@
 #include "game/session.h"
 #include "core/log.h"
-#include "core/netAddr.h"
+#include <pe/net/netAddr.h>
 #include <cstring>
 
 namespace rally {
-	using Msg = NetworkManager::MsgType;
-
 	nlohmann::json LobbyState::toJson() const {
 		return { {"hostName", hostName}, {"clientName", clientName}, {"clientConnected", clientConnected},
 			{"driverIsHost", driverIsHost}, {"stage", stage}, {"car", car}, {"weather", weather},
@@ -43,7 +41,7 @@ namespace rally {
 
 	void unpackCar(const CarStatePacket& p, CarVisual& v) {
 		v.position = { p.pos[0], p.pos[1], p.pos[2] };
-		v.rotation = { p.rot[0], p.rot[1], p.rot[2], p.rot[3] };
+		v.rotation = pe::Quat(p.rot[3], p.rot[0], p.rot[1], p.rot[2]);   // w comes first here, last on the wire
 		v.velocity = { p.vel[0], p.vel[1], p.vel[2] };
 		v.steerAngle = p.steerAngle; v.steerInput = p.steerInput;
 		for (int i = 0; i < 4; ++i) {
@@ -88,17 +86,17 @@ namespace rally {
 
 	void Session::poll(std::vector<NetEvent>& out) {
 		if (!net_.isActive()) return;
-		std::vector<NetworkManager::Event> evs;
+		std::vector<pe::NetworkManager::Event> evs;
 		net_.poll(evs, 0);
 		for (auto& e : evs) {
-			if (e.kind == NetworkManager::Event::PeerConnect) {
+			if (e.kind == pe::NetworkManager::Event::PeerConnect) {
 				if (!isHost()) {
-					nlohmann::json hello = { {"name", myName_}, {"protocolVersion", NetworkManager::kProtocolVersion} };
+					nlohmann::json hello = { {"name", myName_}, {"protocolVersion", kProtocolVersion} };
 					net_.sendToServer(Msg::Hello, hello.dump());
 				}
 				continue;
 			}
-			if (e.kind == NetworkManager::Event::PeerDisconnect) {
+			if (e.kind == pe::NetworkManager::Event::PeerDisconnect) {
 				if (isHost() && e.peer != partnerPeer_) continue;
 				bool had = partner_;
 				partner_ = false;
@@ -114,13 +112,13 @@ namespace rally {
 				try { j = nlohmann::json::parse(d); return true; }
 				catch (...) { log::warn("session: bad json in msg %d", (int)e.type); return false; }
 			};
-			switch (e.type) {
+			switch (e.as<Msg>()) {
 			case Msg::Hello: {
 				if (!isHost()) break;
 				nlohmann::json j;
 				if (!parse(j)) break;
 				uint32_t ver = j.value("protocolVersion", 0u);
-				if (ver != NetworkManager::kProtocolVersion) {
+				if (ver != kProtocolVersion) {
 					net_.sendTo(e.peer, Msg::Rejected, "Version mismatch - both players need the same build of 2Fast2Rally.");
 					net_.kick(e.peer);
 					break;
@@ -204,5 +202,5 @@ namespace rally {
 		else net_.sendToServerUnreliable(Msg::CarState, payload);
 	}
 
-	std::vector<std::string> Session::localAddresses() { return net::localIPv4(); }
+	std::vector<std::string> Session::localAddresses() { return pe::net::localIPv4(); }
 }

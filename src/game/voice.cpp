@@ -1,48 +1,44 @@
 #include "game/voice.h"
 #include "game/paceNotes.h"
+#include "core/app.h"
 #include "core/log.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
-#include <cstring>
 
 namespace rally {
 	namespace {
-		// Trims near-silent frames from both ends of a 16-bit wave.
-		void trimSilence(Wave& w) {
-			if (w.sampleSize != 16 || w.frameCount == 0) return;
-			const short* d = static_cast<const short*>(w.data);
-			int ch = (int)w.channels;
-			auto loud = [&](unsigned f) {
-				for (int c = 0; c < ch; ++c) if (std::abs(d[f * ch + c]) > 900) return true;
+		// Trims near-silent frames from both ends.
+		void trimSilence(pe::AudioClip& clip) {
+			const int ch = clip.channels, frames = clip.frames();
+			const auto loud = [&](int f) {
+				for (int c = 0; c < ch; ++c) if (std::abs((int)clip.samples[(size_t)(f * ch + c)]) > 900) return true;
 				return false;
 			};
-			unsigned a = 0, b = w.frameCount;
+			int a = 0, b = frames;
 			while (a < b && !loud(a)) ++a;
 			while (b > a && !loud(b - 1)) --b;
-			unsigned pad = w.sampleRate / 50; // keep 20 ms either side
-			a = a > pad ? a - pad : 0;
-			b = std::min(w.frameCount, b + pad);
-			if (b > a + 10) WaveCrop(&w, (int)a, (int)b);
+			const int pad = clip.rate / 50; // keep 20 ms either side
+			a = std::max(0, a - pad);
+			b = std::min(frames, b + pad);
+			if (b > a + 10) clip.samples = std::vector<int16_t>(clip.samples.begin() + a * ch, clip.samples.begin() + b * ch);
 		}
 
-		Sound tone(float freq, float seconds, float volume) {
-			int rate = 44100;
-			int frames = (int)(rate * seconds);
-			short* data = (short*)MemAlloc(frames * sizeof(short));
+		std::shared_ptr<const pe::AudioClip> tone(float freq, float seconds, float volume) {
+			auto clip = std::make_shared<pe::AudioClip>();
+			const int frames = (int)(clip->rate * seconds);
+			clip->samples.reserve((size_t)frames);
 			for (int i = 0; i < frames; ++i) {
-				float t = (float)i / rate;
+				float t = (float)i / clip->rate;
 				float env = std::min(1.0f, t * 200.0f) * std::min(1.0f, (seconds - t) * 30.0f);
-				data[i] = (short)(std::sin(2.0f * PI * freq * t) * 32767.0f * volume * env);
+				clip->samples.push_back((int16_t)(std::sin(2.0f * maths::kPi * freq * t) * 32767.0f * volume * env));
 			}
-			Wave w = { (unsigned)frames, (unsigned)rate, 16, 1, data };
-			Sound s = LoadSoundFromWave(w);
-			UnloadWave(w);
-			return s;
+			return clip;
 		}
 	}
 
 	void Voice::load(const std::string& dir, const std::string& humanDir) {
-		if (loaded_ || !IsAudioDeviceReady()) return;
+		if (loaded_ || !audio::ready()) return;
 		std::vector<std::string> keys = allNoteWords();
 		for (const char* extra : { "ready", "go", "goodluck", "finished" }) keys.push_back(extra);
 		int count = 0, human = 0;
@@ -50,19 +46,20 @@ namespace rally {
 			// A recorded co-driver (any of these formats) wins over the TTS clip.
 			std::string path;
 			bool isHuman = false;
-			for (const char* ext : { ".wav", ".ogg", ".mp3", ".flac" }) {
+			for (const char* ext : { ".wav", ".ogg", ".mp3" }) {
 				std::string p = humanDir + "/" + k + ext;
-				if (!humanDir.empty() && FileExists(p.c_str())) { path = p; isHuman = true; break; }
+				if (!humanDir.empty() && fileExists(p)) { path = p; isHuman = true; break; }
 			}
 			if (path.empty()) path = dir + "/" + k + ".wav";
-			if (!FileExists(path.c_str())) continue;
-			Wave w = LoadWave(path.c_str());
-			if (w.data == nullptr) continue;
-			WaveFormat(&w, w.sampleRate, 16, w.channels);
-			trimSilence(w);
-			clips_[k] = LoadSoundFromWave(w);
+			if (!fileExists(path)) continue;
+			pe::AudioFile file;
+			if (!file.load(path)) continue;
+			const Clip whole = file.decode();
+			if (!whole || !whole->valid()) continue;
+			auto clip = std::make_shared<pe::AudioClip>(*whole);
+			trimSilence(*clip);
+			clips_[k] = std::move(clip);
 			humanClip_[k] = isHuman;
-			UnloadWave(w);
 			++count;
 			if (isHuman) ++human;
 		}
@@ -75,10 +72,12 @@ namespace rally {
 
 	void Voice::unload() {
 		if (!loaded_) return;
-		for (auto& kv : clips_) UnloadSound(kv.second);
+		clear();
+		audio::mixer().stop(lowPlaying_);
+		audio::mixer().stop(highPlaying_);
 		clips_.clear();
-		UnloadSound(beepLow_);
-		UnloadSound(beepHigh_);
+		beepLow_.reset();
+		beepHigh_.reset();
 		loaded_ = false;
 	}
 
@@ -89,16 +88,14 @@ namespace rally {
 
 	void Voice::clear() {
 		queue_.clear();
-		if (current_) StopSound(*current_);
-		current_ = nullptr;
-		playing_ = false;
+		if (current_) audio::mixer().stop(current_);
+		current_ = 0;
 	}
 
 	void Voice::update(float dt) {
-		if (playing_) {
-			if (current_ && IsSoundPlaying(*current_)) return;
-			playing_ = false;
-			current_ = nullptr;
+		if (current_) {
+			if (audio::mixer().alive(current_)) return;
+			current_ = 0;
 			gap_ = 0.02f;
 		}
 		if (gap_ > 0.0f) { gap_ -= dt; return; }
@@ -107,19 +104,16 @@ namespace rally {
 			queue_.pop_front();
 			auto it = clips_.find(w);
 			if (it == clips_.end()) continue;
-			current_ = &it->second;
-			SetSoundVolume(*current_, volume_);
-			SetSoundPitch(*current_, humanClip_[w] ? 1.0f : pitch_);   // TTS is sped up a touch; people aren't
-			PlaySound(*current_);
-			playing_ = true;
+			// TTS is sped up a touch; people aren't.
+			current_ = audio::mixer().play(pe::playClip(it->second), volume_, 0.0f, humanClip_[w] ? 1.0f : pitch_);
 			return;
 		}
 	}
 
 	void Voice::beep(bool high) {
 		if (!loaded_) return;
-		Sound& s = high ? beepHigh_ : beepLow_;
-		SetSoundVolume(s, volume_ * 0.8f);
-		PlaySound(s);
+		int& playing = high ? highPlaying_ : lowPlaying_;
+		audio::mixer().stop(playing);
+		playing = audio::mixer().play(pe::playClip(high ? beepHigh_ : beepLow_), volume_ * 0.8f);
 	}
 }

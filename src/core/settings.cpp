@@ -1,6 +1,6 @@
 #include "core/settings.h"
 #include "core/log.h"
-#include <raylib.h>
+#include <pe/input/raylibCodes.h>
 #include <nlohmann/json.hpp>
 #include <fstream>
 
@@ -40,33 +40,33 @@ namespace rally {
 	Settings::Settings() { resetControls(); }
 
 	void Settings::resetControls() {
-		auto set = [&](Action a, int k, int alt, int p) {
+		auto set = [&](Action a, pe::Key k, pe::Key alt = pe::Key::None, pe::PadButton p = pe::PadButton::None) {
 			keys[(int)a] = k; keysAlt[(int)a] = alt; pad[(int)a] = p; joy[(int)a] = 0;
 		};
-		set(Action::Throttle, KEY_W, KEY_UP, 0);
-		set(Action::Brake, KEY_S, KEY_DOWN, 0);
-		set(Action::SteerLeft, KEY_A, KEY_LEFT, 0);
-		set(Action::SteerRight, KEY_D, KEY_RIGHT, 0);
-		set(Action::Handbrake, KEY_SPACE, 0, GAMEPAD_BUTTON_RIGHT_FACE_LEFT);
-		set(Action::ShiftUp, KEY_E, 0, GAMEPAD_BUTTON_RIGHT_TRIGGER_1);
-		set(Action::ShiftDown, KEY_Q, 0, GAMEPAD_BUTTON_LEFT_TRIGGER_1);
-		set(Action::Reset, KEY_R, 0, GAMEPAD_BUTTON_RIGHT_FACE_UP);
-		set(Action::Camera, KEY_C, 0, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT);
-		set(Action::Pause, KEY_ESCAPE, KEY_P, GAMEPAD_BUTTON_MIDDLE_RIGHT);
-		set(Action::CallNote, KEY_SPACE, KEY_ENTER, GAMEPAD_BUTTON_RIGHT_FACE_DOWN);
-		set(Action::NavView, KEY_TAB, 0, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT);
-		set(Action::LookBack, KEY_B, 0, GAMEPAD_BUTTON_RIGHT_THUMB);
-		set(Action::Debug, KEY_F3, 0, 0);
-		set(Action::Clutch, KEY_LEFT_SHIFT, 0, 0);
-		set(Action::Gear1, KEY_ONE, 0, 0); set(Action::Gear2, KEY_TWO, 0, 0); set(Action::Gear3, KEY_THREE, 0, 0);
-		set(Action::Gear4, KEY_FOUR, 0, 0); set(Action::Gear5, KEY_FIVE, 0, 0); set(Action::Gear6, KEY_SIX, 0, 0);
-		set(Action::GearReverse, KEY_ZERO, 0, 0);
-		set(Action::GearNeutral, KEY_N, 0, 0);
-		set(Action::Ignition, KEY_I, 0, 0);
-		steerAxis = { GAMEPAD_AXIS_LEFT_X, false, 0, -1 };
-		throttleAxis = { GAMEPAD_AXIS_RIGHT_TRIGGER, false, 1, -1 };
-		brakeAxis = { GAMEPAD_AXIS_LEFT_TRIGGER, false, 1, -1 };
-		clutchAxis = { -1, false, 1, -1 };
+		set(Action::Throttle, pe::Key::W, pe::Key::Up);
+		set(Action::Brake, pe::Key::S, pe::Key::Down);
+		set(Action::SteerLeft, pe::Key::A, pe::Key::Left);
+		set(Action::SteerRight, pe::Key::D, pe::Key::Right);
+		set(Action::Handbrake, pe::Key::Space, pe::Key::None, pe::PadButton::West);
+		set(Action::ShiftUp, pe::Key::E, pe::Key::None, pe::PadButton::RightShoulder);
+		set(Action::ShiftDown, pe::Key::Q, pe::Key::None, pe::PadButton::LeftShoulder);
+		set(Action::Reset, pe::Key::R, pe::Key::None, pe::PadButton::North);
+		set(Action::Camera, pe::Key::C, pe::Key::None, pe::PadButton::East);
+		set(Action::Pause, pe::Key::Escape, pe::Key::P, pe::PadButton::Start);
+		set(Action::CallNote, pe::Key::Space, pe::Key::Enter, pe::PadButton::South);
+		set(Action::NavView, pe::Key::Tab, pe::Key::None, pe::PadButton::East);
+		set(Action::LookBack, pe::Key::B, pe::Key::None, pe::PadButton::RightStick);
+		set(Action::Debug, pe::Key::F3);
+		set(Action::Clutch, pe::Key::LeftShift);
+		set(Action::Gear1, pe::Key::Num1); set(Action::Gear2, pe::Key::Num2); set(Action::Gear3, pe::Key::Num3);
+		set(Action::Gear4, pe::Key::Num4); set(Action::Gear5, pe::Key::Num5); set(Action::Gear6, pe::Key::Num6);
+		set(Action::GearReverse, pe::Key::Num0);
+		set(Action::GearNeutral, pe::Key::N);
+		set(Action::Ignition, pe::Key::I);
+		steerAxis = { (int)pe::PadAxis::LeftX, -1, false, 0 };
+		throttleAxis = { (int)pe::PadAxis::RightTrigger, -1, false, 1 };
+		brakeAxis = { (int)pe::PadAxis::LeftTrigger, -1, false, 1 };
+		clutchAxis = { -1, -1, false, 1 };
 	}
 
 	static nlohmann::json axisToJson(const AxisBinding& a) {
@@ -74,9 +74,20 @@ namespace rally {
 	}
 	static void axisFromJson(const nlohmann::json& j, AxisBinding& a) {
 		if (!j.is_object()) return;
+		// Versions up to 1.3 saved scrambled defaults, with a mode that does not
+		// exist: those keep ours.
+		if (j.value("mode", a.mode) < 0) return;
 		a.axis = j.value("axis", a.axis);
+		a.device = j.value("device", a.device);
 		a.invert = j.value("invert", a.invert);
 		a.mode = j.value("mode", a.mode);
+	}
+
+	// The file holds the key and button numbers of raylib, which versions up to
+	// 1.3 were built on, so they and this one can read each other's settings.
+	static int savedPad(pe::PadButton b) {
+		for (int code = 1; code <= 17; ++code) if (b != pe::PadButton::None && pe::fromRaylibPad(code) == b) return code;
+		return 0;   // unbound
 	}
 
 	bool Settings::load(const std::string& path) {
@@ -116,9 +127,9 @@ namespace rally {
 			steerLinearity = j.value("steerLinearity", steerLinearity);
 			keyboardSteerSpeed = j.value("keyboardSteerSpeed", keyboardSteerSpeed);
 			ffbStrength = j.value("ffbStrength", ffbStrength); wheelRotation = j.value("wheelRotation", wheelRotation); ffbInvert = j.value("ffbInvert", ffbInvert); rumble = j.value("rumble", rumble);
-			if (j.contains("keys")) for (int i = 0; i < (int)Action::Count && i < (int)j["keys"].size(); ++i) keys[i] = j["keys"][i];
-			if (j.contains("keysAlt")) for (int i = 0; i < (int)Action::Count && i < (int)j["keysAlt"].size(); ++i) keysAlt[i] = j["keysAlt"][i];
-			if (j.contains("pad")) for (int i = 0; i < (int)Action::Count && i < (int)j["pad"].size(); ++i) pad[i] = j["pad"][i];
+			if (j.contains("keys")) for (int i = 0; i < (int)Action::Count && i < (int)j["keys"].size(); ++i) keys[i] = pe::fromRaylibKey(j["keys"][i].get<int>());
+			if (j.contains("keysAlt")) for (int i = 0; i < (int)Action::Count && i < (int)j["keysAlt"].size(); ++i) keysAlt[i] = pe::fromRaylibKey(j["keysAlt"][i].get<int>());
+			if (j.contains("pad")) for (int i = 0; i < (int)Action::Count && i < (int)j["pad"].size(); ++i) pad[i] = pe::fromRaylibPad(j["pad"][i].get<int>());
 			if (j.contains("joy")) for (int i = 0; i < (int)Action::Count && i < (int)j["joy"].size(); ++i) joy[i] = j["joy"][i];
 			if (j.contains("steerAxis")) axisFromJson(j["steerAxis"], steerAxis);
 			if (j.contains("throttleAxis")) axisFromJson(j["throttleAxis"], throttleAxis);
@@ -147,7 +158,12 @@ namespace rally {
 		j["gamepadIndex"] = gamepadIndex; j["steerDeadzone"] = steerDeadzone;
 		j["steerLinearity"] = steerLinearity; j["keyboardSteerSpeed"] = keyboardSteerSpeed;
 		j["ffbStrength"] = ffbStrength; j["wheelRotation"] = wheelRotation; j["ffbInvert"] = ffbInvert; j["rumble"] = rumble;
-		j["keys"] = keys; j["keysAlt"] = keysAlt; j["pad"] = pad; j["joy"] = joy;
+		for (int i = 0; i < (int)Action::Count; ++i) {
+			j["keys"].push_back(pe::toRaylibKey(keys[i]));
+			j["keysAlt"].push_back(pe::toRaylibKey(keysAlt[i]));
+			j["pad"].push_back(savedPad(pad[i]));
+		}
+		j["joy"] = joy;
 		j["clutchAxis"] = axisToJson(clutchAxis); j["transmission"] = transmission;
 		j["steerAxis"] = axisToJson(steerAxis);
 		j["throttleAxis"] = axisToJson(throttleAxis);

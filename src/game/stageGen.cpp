@@ -1,7 +1,7 @@
 #include "game/stageGen.h"
+#include "core/maths.h"
 #include "core/noise.h"
 #include "core/log.h"
-#include <raymath.h>
 #include <filesystem>
 #include <unordered_map>
 #include <cmath>
@@ -9,7 +9,7 @@
 
 namespace rally {
 	namespace {
-		Vector2 catmullPt(Vector2 p0, Vector2 p1, Vector2 p2, Vector2 p3, float t) {
+		pe::Vec2 catmullPt(pe::Vec2 p0, pe::Vec2 p1, pe::Vec2 p2, pe::Vec2 p3, float t) {
 			float t2 = t * t, t3 = t2 * t;
 			return {
 				0.5f * ((2 * p1.x) + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3),
@@ -18,21 +18,21 @@ namespace rally {
 		}
 	}
 
-	float trackClosestApproach(const std::vector<Vector2>& pts, float pathGap) {
+	float trackClosestApproach(const std::vector<pe::Vec2>& pts, float pathGap) {
 		// Sample the same Catmull-Rom curve the stage uses, every ~2 m.
-		std::vector<Vector2> d;
+		std::vector<pe::Vec2> d;
 		std::vector<float> s;
 		int n = (int)pts.size();
 		if (n < 2) return 1e9f;
 		float acc = 0;
 		for (int i = 0; i < n - 1; ++i) {
-			Vector2 p0 = pts[std::max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[std::min(n - 1, i + 2)];
+			pe::Vec2 p0 = pts[std::max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[std::min(n - 1, i + 2)];
 			if (i == 0) p0 = { 2 * p1.x - p2.x, 2 * p1.y - p2.y };
 			if (i + 2 > n - 1) p3 = { 2 * p2.x - p1.x, 2 * p2.y - p1.y };
-			int steps = std::max(2, (int)(Vector2Distance(p1, p2) / 2.0f));
+			int steps = std::max(2, (int)(glm::distance(p1, p2) / 2.0f));
 			for (int k = 0; k < steps; ++k) {
-				Vector2 p = catmullPt(p0, p1, p2, p3, (float)k / steps);
-				if (!d.empty()) acc += Vector2Distance(d.back(), p);
+				pe::Vec2 p = catmullPt(p0, p1, p2, p3, (float)k / steps);
+				if (!d.empty()) acc += glm::distance(d.back(), p);
 				d.push_back(p);
 				s.push_back(acc);
 			}
@@ -52,7 +52,7 @@ namespace rally {
 					if (it == grid.end()) continue;
 					for (int j : it->second) {
 						if (std::fabs(s[j] - s[i]) < pathGap) continue;
-						best = std::min(best, Vector2Distance(d[i], d[j]));
+						best = std::min(best, glm::distance(d[i], d[j]));
 					}
 				}
 		}
@@ -90,25 +90,25 @@ namespace rally {
 
 		Rng rng(seed * 31u + 7u);
 		const bool mountain = env == "mountain";
-		const float globalHeading = rng.range(0, 2 * PI);
+		const float globalHeading = rng.range(0, 2 * maths::kPi);
 		float heading = globalHeading;
-		Vector2 p = { 0, 0 };
-		std::vector<Vector2> pts = { p };
+		pe::Vec2 p = { 0, 0 };
+		std::vector<pe::Vec2> pts = { p };
 		std::vector<float> turnAt;       // heading change at each point
 		std::vector<float> distAt = { 0 };
 		float dist = 0;
 
-		auto clear = [&](Vector2 c) {
+		auto clear = [&](pe::Vec2 c) {
 			if (pts.empty()) return true;
 			// Distance from the new point, and from the new segment, to every
 			// earlier part of the road (except the last few points).
-			Vector2 a = pts.back();
+			pe::Vec2 a = pts.back();
 			for (size_t i = 0; i + 4 < pts.size(); ++i) {
-				if (Vector2Distance(pts[i], c) < 90.0f) return false;
-				Vector2 p = pts[i];
-				Vector2 ab = Vector2Subtract(c, a);
-				float t = std::clamp(Vector2DotProduct(Vector2Subtract(p, a), ab) / std::max(1e-3f, Vector2DotProduct(ab, ab)), 0.0f, 1.0f);
-				if (Vector2Distance(p, Vector2Add(a, Vector2Scale(ab, t))) < 80.0f) return false;
+				if (glm::distance(pts[i], c) < 90.0f) return false;
+				pe::Vec2 p = pts[i];
+				pe::Vec2 ab = c - a;
+				float t = std::clamp(glm::dot((p - a), ab) / std::max(1e-3f, glm::dot(ab, ab)), 0.0f, 1.0f);
+				if (glm::distance(p, a + ab * t) < 80.0f) return false;
 			}
 			return true;
 		};
@@ -119,9 +119,9 @@ namespace rally {
 			// (Hairpin sequences disabled: their two legs sit too close together.)
 			if (r < 0.0f) {
 				float dir = rng.uniform() < 0.5f ? -1.0f : 1.0f;
-				std::vector<Vector2> seq;
+				std::vector<pe::Vec2> seq;
 				float h = heading;
-				Vector2 q = p;
+				pe::Vec2 q = p;
 				bool ok = true;
 				for (int k = 0; k < 4; ++k) {
 					h += dir * (k == 0 || k == 3 ? 0.45f : 1.1f);
@@ -129,11 +129,11 @@ namespace rally {
 					q = { q.x + std::sin(h) * len, q.y + std::cos(h) * len };
 					seq.push_back(q);
 				}
-				Vector2 exit = { q.x + std::sin(h) * 40.0f, q.y + std::cos(h) * 40.0f };
+				pe::Vec2 exit = { q.x + std::sin(h) * 40.0f, q.y + std::cos(h) * 40.0f };
 				if (!clear(exit)) ok = false;
 				for (auto& s : seq) if (!clear(s)) ok = false;
 				if (ok) {
-					for (auto& s : seq) { dist += Vector2Distance(pts.back(), s); pts.push_back(s); distAt.push_back(dist); turnAt.push_back(1.1f); }
+					for (auto& s : seq) { dist += glm::distance(pts.back(), s); pts.push_back(s); distAt.push_back(dist); turnAt.push_back(1.1f); }
 					heading = h;
 					p = q;
 					continue;
@@ -149,12 +149,12 @@ namespace rally {
 				if (t >= 0.38f && rng.uniform() < 0.5f) delta = -delta;
 				// Pull back toward the overall direction so the stage travels.
 				float off = heading - globalHeading;
-				while (off > PI) off -= 2 * PI;
-				while (off < -PI) off += 2 * PI;
+				while (off > maths::kPi) off -= 2 * maths::kPi;
+				while (off < -maths::kPi) off += 2 * maths::kPi;
 				if (std::fabs(off) > 1.4f && delta * off > 0) delta = -delta;
 				float len = t < 0.38f ? rng.range(55, 95) : rng.range(32, 60);
 				float nh = heading + delta;
-				Vector2 c = { p.x + std::sin(nh) * len, p.y + std::cos(nh) * len };
+				pe::Vec2 c = { p.x + std::sin(nh) * len, p.y + std::cos(nh) * len };
 				if (!clear(c)) continue;
 				heading = nh;
 				dist += len;

@@ -10,8 +10,8 @@ namespace rally {
 		if (rpm <= torqueCurve.front().x) return torqueCurve.front().y;
 		for (size_t i = 1; i < torqueCurve.size(); ++i) {
 			if (rpm <= torqueCurve[i].x) {
-				const Vector2& a = torqueCurve[i - 1];
-				const Vector2& b = torqueCurve[i];
+				const pe::Vec2& a = torqueCurve[i - 1];
+				const pe::Vec2& b = torqueCurve[i];
 				float t = (rpm - a.x) / std::max(1.0f, b.x - a.x);
 				return a.y + (b.y - a.y) * t;
 			}
@@ -26,9 +26,9 @@ namespace rally {
 	}
 
 	namespace {
-		Color colorFrom(const nlohmann::json& j, Color def) {
+		pe::Color colorFrom(const nlohmann::json& j, pe::Color def) {
 			if (!j.is_array() || j.size() < 3) return def;
-			return Color{ (unsigned char)j[0].get<int>(), (unsigned char)j[1].get<int>(), (unsigned char)j[2].get<int>(), 255 };
+			return pe::Color{ (unsigned char)j[0].get<int>(), (unsigned char)j[1].get<int>(), (unsigned char)j[2].get<int>(), 255 };
 		}
 
 		template <typename T>

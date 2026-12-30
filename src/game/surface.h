@@ -1,5 +1,6 @@
 #pragma once
-#include <raylib.h>
+#include <pe/math/types.h>
+#include <pe/math/color.h>
 #include <cstdint>
 #include <string>
 
@@ -14,7 +15,7 @@ namespace rally {
 		float slideGrip;       // multiplies the car's slideGrip (how much grip remains sideways)
 		float wetFactor;       // friction multiplier in rain
 		bool loose;            // throws particles / gravel audio
-		Color dust;
+		pe::Color dust;
 	};
 
 	inline const SurfaceProps& surfaceProps(Surface s) {

@@ -1,12 +1,22 @@
 #include "core/input.h"
-#include "core/joystick.h"
-#include <raylib.h>
+#include "core/app.h"
+#include <pe/input/joystick.h>
 #include <cmath>
 #include <cstdio>
 #include <algorithm>
 
 namespace rally::input {
+	namespace joy = pe::joy;
+
 	namespace {
+		// The sticks and triggers in one row, all resting where the bindings
+		// expect: triggers at -1, not 0.
+		constexpr int kPadAxes = 6;
+		float padAxis(int a) {
+			const float v = inputs().axis((pe::PadAxis)a);
+			return a >= (int)pe::PadAxis::LeftTrigger ? v * 2.0f - 1.0f : v;
+		}
+
 		DriveInput state;
 		DriveInput overrideState;
 		bool overrideOn = false;
@@ -32,31 +42,30 @@ namespace rally::input {
 
 		bool keyDown(Action a) {
 			const Settings& s = settings();
-			int k = s.keys[(int)a], k2 = s.keysAlt[(int)a];
-			return (k > 0 && IsKeyDown(k)) || (k2 > 0 && IsKeyDown(k2));
+			pe::Key k = s.keys[(int)a], k2 = s.keysAlt[(int)a];
+			return inputs().down(k) || inputs().down(k2);
 		}
 		bool keyPressed(Action a) {
 			const Settings& s = settings();
-			int k = s.keys[(int)a], k2 = s.keysAlt[(int)a];
-			return (k > 0 && IsKeyPressed(k)) || (k2 > 0 && IsKeyPressed(k2));
+			pe::Key k = s.keys[(int)a], k2 = s.keysAlt[(int)a];
+			return inputs().pressed(k) || inputs().pressed(k2);
 		}
 		bool padDown(Action a) {
 			const Settings& s = settings();
-			int b = s.pad[(int)a];
-			bool p = b > 0 && IsGamepadAvailable(s.gamepadIndex) && IsGamepadButtonDown(s.gamepadIndex, b);
+			pe::PadButton b = s.pad[(int)a];
+			bool p = inputs().down(b);
 			return p || joyDownEncoded(s.joy[(int)a]);
 		}
 		bool padPressed(Action a) {
 			const Settings& s = settings();
-			int b = s.pad[(int)a];
-			bool p = b > 0 && IsGamepadAvailable(s.gamepadIndex) && IsGamepadButtonPressed(s.gamepadIndex, b);
+			pe::PadButton b = s.pad[(int)a];
+			bool p = inputs().pressed(b);
 			return p || joyPressedEncoded(s.joy[(int)a]);
 		}
 
 		// Reads a bound axis and maps it to the binding's range:
 		// mode 0 -> [-1,1], modes 1/2 -> [0,1].
 		float readAxis(const AxisBinding& b) {
-			const Settings& s = settings();
 			if (b.axis < 0) return 0.0f;
 			float v;
 			if (b.device >= 0) {
@@ -65,8 +74,8 @@ namespace rally::input {
 				v = js.axis[b.axis];
 			}
 			else {
-				if (!IsGamepadAvailable(s.gamepadIndex) || b.axis >= GetGamepadAxisCount(s.gamepadIndex)) return 0.0f;
-				v = GetGamepadAxisMovement(s.gamepadIndex, b.axis);
+				if (!inputs().padConnected() || b.axis >= kPadAxes) return 0.0f;
+				v = padAxis(b.axis);
 			}
 			if (b.invert) v = -v;
 			if (b.mode == 1) v = (v + 1.0f) * 0.5f;
@@ -78,19 +87,18 @@ namespace rally::input {
 		bool shifterBound() {
 			const Settings& s = settings();
 			for (int a = (int)Action::Gear1; a <= (int)Action::GearReverse; ++a)
-				if (s.joy[a] > 0 || s.pad[a] > 0) return true;
+				if (s.joy[a] > 0 || s.pad[a] != pe::PadButton::None) return true;
 			return false;
 		}
 		bool gearHeld(Action a) {
 			const Settings& s = settings();
-			int b = s.pad[(int)a];
-			bool p = b > 0 && IsGamepadAvailable(s.gamepadIndex) && IsGamepadButtonDown(s.gamepadIndex, b);
+			pe::PadButton b = s.pad[(int)a];
+			bool p = inputs().down(b);
 			return p || joyDownEncoded(s.joy[(int)a]);
 		}
 	}
 
 	void update(float dt) {
-		joy::poll();
 		for (int d = 0; d < joy::kMaxDevices; ++d) {
 			const joy::State& js = joy::state(d);
 			for (int b = 0; b < joy::kButtons; ++b) { prevJoy[d][b] = curJoy[d][b]; curJoy[d][b] = js.connected && js.button[b]; }
@@ -167,14 +175,12 @@ namespace rally::input {
 	bool usingGamepad() { return lastPad; }
 	bool shifterHeld() { return shifterBound(); }
 
-	int pollAnyKey() { return GetKeyPressed(); }
+	pe::Key pollAnyKey() { return inputs().firstKeyPressed(); }
 
-	int pollAnyPadButton() {
-		int idx = settings().gamepadIndex;
-		if (!IsGamepadAvailable(idx)) return 0;
-		for (int b = 1; b <= GAMEPAD_BUTTON_RIGHT_THUMB; ++b)
-			if (IsGamepadButtonPressed(idx, b)) return b;
-		return 0;
+	pe::PadButton pollAnyPadButton() {
+		for (int b = 0; b <= (int)pe::PadButton::RightTrigger; ++b)
+			if (inputs().pressed((pe::PadButton)b)) return (pe::PadButton)b;
+		return pe::PadButton::None;
 	}
 
 	int pollAnyJoyButton() {
@@ -192,21 +198,18 @@ namespace rally::input {
 	}
 
 	void beginAxisCapture() {
-		int idx = settings().gamepadIndex;
 		for (int a = 0; a < 8; ++a)
-			captureBase[a] = (IsGamepadAvailable(idx) && a < GetGamepadAxisCount(idx)) ? GetGamepadAxisMovement(idx, a) : 0.0f;
+			captureBase[a] = (inputs().padConnected() && a < kPadAxes) ? padAxis(a) : 0.0f;
 		for (int d = 0; d < joy::kMaxDevices; ++d)
 			for (int a = 0; a < joy::kAxes; ++a) captureJoy[d][a] = joy::state(d).axis[a];
 	}
 
 	bool pollAxisCapture(AxisBinding& out) {
-		int idx = settings().gamepadIndex;
 		int bestDev = -2, best = -1;
 		float bestDelta = 0.5f, base = 0.0f;
-		if (IsGamepadAvailable(idx)) {
-			int count = std::min(8, GetGamepadAxisCount(idx));
-			for (int a = 0; a < count; ++a) {
-				float d = std::fabs(GetGamepadAxisMovement(idx, a) - captureBase[a]);
+		if (inputs().padConnected()) {
+			for (int a = 0; a < kPadAxes; ++a) {
+				float d = std::fabs(padAxis(a) - captureBase[a]);
 				if (d > bestDelta) { bestDelta = d; best = a; bestDev = -1; base = captureBase[a]; }
 			}
 		}

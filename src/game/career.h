@@ -1,5 +1,6 @@
 #pragma once
-#include <raylib.h>
+#include <pe/math/types.h>
+#include <pe/math/color.h>
 #include <string>
 #include <vector>
 #include "game/carSpec.h"
@@ -20,7 +21,7 @@ namespace rally {
 		int bolts;                       // 0 = clips/seats in, nothing to tighten
 		float price;                     // new
 		std::vector<std::string> blockers; // must be off the car to remove or fit this
-		Vector3 where;                   // rough position on the car (for the garage marker)
+		pe::Vec3 where;                   // rough position on the car (for the garage marker)
 		std::string info;                // what it does / what failing looks like
 		bool turboOnly = false;
 		int wheel = -1;                  // 0 FL, 1 FR, 2 RL, 3 RR for per-wheel parts

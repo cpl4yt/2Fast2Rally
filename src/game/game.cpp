@@ -1,58 +1,59 @@
 #include "game/game.h"
+#include "core/app.h"
 #include "game/stageGen.h"
 #include "core/input.h"
 #include "core/ui.h"
+#include "core/audio.h"
+#include "core/flat.h"
+#include <pe/input/forceFeedback.h>
 #include "core/log.h"
-#include "core/forceFeedback.h"
-#include <raymath.h>
-#include <rlgl.h>
 #include <filesystem>
 #include <algorithm>
 #include <cmath>
 
 namespace rally {
-	bool Game::init(const AutoOptions& opts) {
-		auto_ = opts;
+	// The settings decide what kind of window opens, so they are read first.
+	Game::Game(const AutoOptions& opts) : auto_(opts) {
+		setApp(this);
+		// Started from somewhere else: go to the game's folder now, not once the
+		// settings there have been missed.
+		std::error_code ec;
+		if (!std::filesystem::is_directory("res", ec)) {
+			const std::string exe = pe::Window::basePath();
+			if (!exe.empty()) std::filesystem::current_path(std::u8string(exe.begin(), exe.end()), ec);
+		}
 		Settings& cfg = settings();
 		firstRun_ = !cfg.load(kSettingsPath);
-		bool automated = auto_.selfTest || auto_.menuShot || auto_.netHost || auto_.netJoin || auto_.screens || auto_.carShots || auto_.gallery;
-		if (automated) {
+		if (auto_.automated()) {
 			firstRun_ = false;
 			cfg.fullscreen = false;
 			cfg.windowW = 1280; cfg.windowH = 720;
 			if (auto_.hires || auto_.gallery) { cfg.windowW = 1920; cfg.windowH = 1080; cfg.msaa = true; cfg.showFps = false; cfg.particleQuality = 2; cfg.drawDistance = std::max(cfg.drawDistance, 600.0f); }
 		}
+		config_.title = "2Fast2Rally";
+		config_.version = PE_GAME_VERSION;
+		config_.width = cfg.windowW;
+		config_.height = cfg.windowH;
+		config_.fullscreen = cfg.fullscreen;
+		config_.vsync = cfg.vsync;
+		config_.msaa = cfg.msaa;
+		config_.targetFps = cfg.vsync ? 0 : 240;
+		config_.hidden = auto_.hidden;
+		config_.directInput = !auto_.hidden;   // wheels, pedals and shifters
+		config_.f11Fullscreen = false;         // frame() does it, and remembers
+		config_.fixedStep = 0.0f;              // the stage keeps its own steps
+		config_.iconPath = "res/icon.png";
+		// Automated runs log to their own file so several can run side by side.
+		config_.logPath = auto_.automated() ? "logs/" + auto_.shotPrefix + ".log" : "logs/rally.log";
+	}
 
-		unsigned flags = FLAG_WINDOW_RESIZABLE;
-		if (cfg.vsync) flags |= FLAG_VSYNC_HINT;
-		if (cfg.msaa) flags |= FLAG_MSAA_4X_HINT;
-		SetConfigFlags(flags);
-		InitWindow(cfg.windowW, cfg.windowH, "2Fast2Rally");
-		if (!IsWindowReady()) { log::error("window creation failed"); return false; }
-		SetExitKey(KEY_NULL);
-		{
-			Image icon = LoadImage("res/icon.png");
-			if (icon.data) { ImageFormat(&icon, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8); SetWindowIcon(icon); UnloadImage(icon); }
-		}
-		SetWindowMinSize(960, 540);
-		if (cfg.fullscreen) {
-			int m = GetCurrentMonitor();
-			SetWindowSize(GetMonitorWidth(m), GetMonitorHeight(m));
-			ToggleFullscreen();
-		}
-		if (!cfg.vsync) SetTargetFPS(240);
-		rlSetClipPlanes(0.08, 5000.0);
-
-		ffb::init(GetWindowHandle());
-		InitAudioDevice();
-		SetMasterVolume(cfg.masterVolume);
+	bool Game::onInit() {
+		Settings& cfg = settings();
+		if (auto_.hidden) audio::mute();
+		audio::setMaster(cfg.masterVolume);
 		ui::init();
-		if (FileExists("res/logo.png")) {
-			logo_ = LoadTexture("res/logo.png");
-			GenTextureMipmaps(&logo_);
-			SetTextureFilter(logo_, TEXTURE_FILTER_TRILINEAR);
-		}
-		if (!world_.init()) return false;
+		loadTexture(logo_, "res/logo.png");
+		if (!flat::init() || !world_.init()) return false;
 		synth::init();
 		synth::setPaused(true);
 		synth::loadEffects("res/audio/sfx");
@@ -119,7 +120,7 @@ namespace rally {
 			joinStatus_ = "Connecting...";
 			openScreen(Screen::JoinMenu);
 		}
-		log::info("2Fast2Rally %s ready (%d stages, %d cars)", RALLY_VERSION, (int)stageDefs_.size(), (int)cars_.size());
+		log::info("2Fast2Rally %s ready (%d stages, %d cars)", PE_GAME_VERSION, (int)stageDefs_.size(), (int)cars_.size());
 		return true;
 	}
 
@@ -146,14 +147,14 @@ namespace rally {
 		return (i >= 0 && i < (int)stagePaths_.size()) ? stagePaths_[i] : std::string();
 	}
 
-	void Game::shutdown() {
+	void Game::onShutdown() {
 		endStage();
 		session_.stop();
 		settings().save(kSettingsPath);
-		ffb::shutdown();
 		menuCarRender_.unload();
-		if (dashRT_.id) UnloadRenderTexture(dashRT_);
-		if (logo_.id) UnloadTexture(logo_);
+		dashRT_.destroy();
+		logo_.destroy();
+		menuGround_.destroy();
 		carRender_.unload();
 		garageUnload();
 		sfx_.unload();
@@ -161,40 +162,20 @@ namespace rally {
 		if (auto_.audioDump) synth::stopCapture("logs/" + auto_.shotPrefix + "_audio.wav");
 		synth::shutdown();
 		world_.shutdown();
+		flat::shutdown();
 		ui::shutdown();
-		CloseAudioDevice();
-		CloseWindow();
-	}
-
-	void Game::run() {
-		while (!quit_ && !WindowShouldClose()) {
-			float dt = std::min(GetFrameTime(), 0.1f);
-			frame(dt);
-		}
 	}
 
 	void Game::applyVideoSettings() {
 		Settings& cfg = settings();
-		if (cfg.fullscreen != IsWindowFullscreen()) {
-			if (cfg.fullscreen) {
-				int m = GetCurrentMonitor();
-				SetWindowSize(GetMonitorWidth(m), GetMonitorHeight(m));
-				ToggleFullscreen();
-			}
-			else {
-				ToggleFullscreen();
-				SetWindowSize(cfg.windowW, cfg.windowH);
-			}
-		}
-		if (cfg.vsync) { SetWindowState(FLAG_VSYNC_HINT); SetTargetFPS(0); }
-		else { ClearWindowState(FLAG_VSYNC_HINT); SetTargetFPS(240); }
-		SetMasterVolume(cfg.masterVolume);
+		setFullscreen(cfg.fullscreen);
+		setVsync(cfg.vsync);
+		config_.targetFps = cfg.vsync ? 0 : 240;
+		audio::setMaster(cfg.masterVolume);
 	}
 
 	void Game::takeScreenshot(const std::string& name) {
-		rlDrawRenderBatchActive(); // flush the 2D UI batch first
-		TakeScreenshot(name.c_str());
-		log::info("screenshot: %s", name.c_str());
+		if (screenshot(name)) log::info("screenshot: %s", name.c_str());
 	}
 
 	void Game::openScreen(Screen s) {
@@ -213,11 +194,9 @@ namespace rally {
 		sfx_.update(dt);
 		voice_.setVolume(cfg.voiceVolume);
 		voice_.update(dt);
-		if (!inStage) { synth::setPaused(true); ffb::stopAll(); }
-		if (IsKeyPressed(KEY_F11)) { cfg.fullscreen = !cfg.fullscreen; applyVideoSettings(); }
+		if (!inStage) { synth::setPaused(true); pe::ffb::stopAll(); }
+		if (inputs().pressed(pe::Key::F11)) { cfg.fullscreen = !cfg.fullscreen; applyVideoSettings(); }
 
-		BeginDrawing();
-		ClearBackground(BLACK);
 		ui::beginFrame();
 		switch (screen_) {
 		case Screen::Stage: stageFrame(dt); break;
@@ -239,7 +218,7 @@ namespace rally {
 			}
 			break;
 		}
-		if (cfg.showFps) DrawFPS(GetScreenWidth() - 90, 8);
+		if (cfg.showFps) ui::text(std::to_string(fps()) + " FPS", pe::ui::screenSize().x - 10, 8, 20, ui::kGood, ui::Right);
 
 		// --- Automation ---
 		autoTimer_ += dt;
@@ -280,7 +259,7 @@ namespace rally {
 			if (qaTimer_ > 0.8f) {
 				takeScreenshot("car_" + std::to_string(qaStep_) + ".png");
 				qaTimer_ = 0;
-				if (++qaStep_ >= (int)cars_.size()) quit_ = true;
+				if (++qaStep_ >= (int)cars_.size()) quit();
 				else menuCarRender_.build(cars_[qaStep_]);
 			}
 		}
@@ -292,7 +271,7 @@ namespace rally {
 			if (qaTimer_ > 0.9f) {
 				takeScreenshot("qa_" + std::to_string(qaStep_) + "_" + names[qaStep_] + ".png");
 				qaTimer_ = 0;
-				if (++qaStep_ >= steps) quit_ = true;
+				if (++qaStep_ >= steps) quit();
 				else switch (qaStep_) {
 				case 1: openScreen(Screen::SoloSetup); break;
 				case 2: openScreen(Screen::HostMenu); break;
@@ -307,14 +286,14 @@ namespace rally {
 			}
 		}
 		if (screen_ == Screen::Stage && run_.phase == RunPhase::Running) {
-			fpsFrames_ += 1; fpsTime_ += GetFrameTime();
-			float inst = 1.0f / std::max(1e-4f, GetFrameTime());
+			fpsFrames_ += 1; fpsTime_ += dt;
+			float inst = 1.0f / std::max(1e-4f, dt);
 			if (fpsTime_ > 2.0) fpsMin_ = std::min(fpsMin_, (double)inst);
 		}
 		if (auto_.menuShot && autoTimer_ > 1.5f && autoShots_ == 0) {
 			takeScreenshot(auto_.shotPrefix + "_menu.png");
 			++autoShots_;
-			quit_ = true;
+			quit();
 		}
 		if (auto_.selfTest && screen_ == Screen::Stage) {
 			if (run_.phase == RunPhase::Running && autoShots_ < 6 && run_.stageTime > 4.0 + autoShots_ * 18.0) {
@@ -326,7 +305,7 @@ namespace rally {
 			}
 			if (autoTimer_ > autoNextLog_) {
 				autoNextLog_ += 5.0f;
-				Vector3 p = car_.position();
+				pe::Vec3 p = car_.position();
 				log::info("selftest: t=%.1f phase=%d s=%.0f/%.0f lat=%.1f speed=%.1f km/h gear=%d rpm=%.0f resets=%d pos=(%.0f,%.1f,%.0f) up=%.2f",
 					run_.stageTime, (int)run_.phase, run_.progress, stage_.finishS, run_.lateral, car_.speed() * 3.6f, car_.gear(), car_.rpm(), run_.resets, p.x, p.y, p.z, car_.up().y);
 			}
@@ -353,7 +332,7 @@ namespace rally {
 				log::info("selftest: done finished=%d time=%.2f penalties=%.0f resets=%d cuts=%d notes=%d good=%d avgFps=%.0f minFps=%.0f",
 					run_.phase == RunPhase::Finished ? 1 : 0, run_.finishTime, run_.penalties, run_.resets, run_.cuts, (int)notes_.size(), run_.goodCalls,
 					fpsFrames_ / std::max(0.001, fpsTime_), fpsMin_);
-				quit_ = true;
+				quit();
 			}
 		}
 		if ((auto_.netHost || auto_.netJoin) && screen_ == Screen::Stage) {
@@ -366,10 +345,10 @@ namespace rally {
 				if (run_.phase == RunPhase::Finished) takeScreenshot(auto_.shotPrefix + (auto_.netHost ? "_host_results.png" : "_join_results.png"));
 				log::info("nettest: %s done phase=%d time=%.2f progress=%.0f good=%d late=%d early=%d missed=%d",
 					auto_.netHost ? "host" : "join", (int)run_.phase, run_.finishTime, run_.progress, run_.goodCalls, run_.lateCalls, run_.earlyCalls, run_.missedCalls);
-				quit_ = true;
+				quit();
 			}
 		}
-		if ((auto_.netHost || auto_.netJoin) && autoTimer_ > auto_.timeLimit + 30) quit_ = true;
+		if ((auto_.netHost || auto_.netJoin) && autoTimer_ > auto_.timeLimit + 30) quit();
 		if (auto_.garageShots) {
 			// Staged garage: a wheel off on the bench, loose bolts, a few inspections.
 			static int step = -1;
@@ -396,10 +375,8 @@ namespace rally {
 				if (step == 4) garageTab_ = 3;
 			}
 			if (step == 0 && garageSel_ < 0) { garageCat_ = (int)PartCat::Engine; garageSel_ = partIndex("spark_plugs"); }
-			if (step >= 5) quit_ = true;
+			if (step >= 5) quit();
 		}
-
-		EndDrawing();
 	}
 
 	void Game::pollNetwork() {
@@ -557,7 +534,7 @@ namespace rally {
 
 	void Game::galleryStartScene() {
 		const int n = (int)(sizeof(kGallery) / sizeof(kGallery[0]));
-		if (galleryScene_ >= n) { quit_ = true; return; }
+		if (galleryScene_ >= n) { quit(); return; }
 		const GalleryScene& g = kGallery[galleryScene_];
 		int stage = std::min(g.stage, (int)stageDefs_.size() - 1);
 		int car = std::min(g.car, (int)cars_.size() - 1);

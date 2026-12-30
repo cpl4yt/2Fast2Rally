@@ -1,6 +1,6 @@
 #include "core/audioSynth.h"
+#include "core/audio.h"
 #include "core/log.h"
-#include <raylib.h>
 #include <array>
 #include <atomic>
 #include <filesystem>
@@ -17,8 +17,7 @@ namespace rally::synth {
 		constexpr int kRate = 44100;
 		constexpr float kTau = 6.28318530718f;
 
-		AudioStream stream{};
-		bool ready = false;
+		int playing = 0;             // mixer id, 0 = not started
 
 		std::mutex paramMtx;
 		CarAudioParams shared;       // written by game thread
@@ -47,13 +46,7 @@ namespace rally::synth {
 		std::vector<float> captureBuf;
 
 		bool loadClip(const std::filesystem::path& path, Clip& c) {
-			Wave w = LoadWave(path.string().c_str());
-			if (w.data == nullptr || w.frameCount == 0) return false;
-			WaveFormat(&w, kRate, 32, 1);
-			float* f = LoadWaveSamples(w);
-			c.s.assign(f, f + w.frameCount);
-			UnloadWaveSamples(f);
-			UnloadWave(w);
+			if (!audio::loadMono(path.string(), kRate, c.s)) return false;
 			return c.s.size() > 64;
 		}
 
@@ -98,7 +91,7 @@ namespace rally::synth {
 			for (auto& e : std::filesystem::directory_iterator(dir, ec)) {
 				std::string ext = e.path().extension().string();
 				std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) { return (char)std::tolower(ch); });
-				if (ext != ".wav" && ext != ".ogg" && ext != ".mp3" && ext != ".flac") continue;
+				if (ext != ".wav" && ext != ".ogg" && ext != ".mp3") continue;
 				std::string stem = e.path().stem().string();
 				std::string lower = stem;
 				std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char ch) { return (char)std::tolower(ch); });
@@ -267,8 +260,7 @@ namespace rally::synth {
 			slot->gain = gain;
 		}
 
-		void callback(void* buffer, unsigned int frames) {
-			float* out = static_cast<float*>(buffer);
+		void generate(float* out, unsigned int frames) {
 			if (paused.load()) {
 				for (unsigned i = 0; i < frames * 2; ++i) out[i] = 0.0f;
 				return;
@@ -503,22 +495,37 @@ namespace rally::synth {
 				for (unsigned i = 0; i < frames; ++i) captureBuf.push_back(out[i * 2]);
 			}
 		}
+
+		// generate() smooths its parameters once per block, so it gets the same
+		// size of block every time, however little the mixer asks for.
+		class Source : public pe::AudioSource {
+		public:
+			int rate() const override { return kRate; }
+			int read(float* stereo, int frames) override {
+				for (int done = 0; done < frames;) {
+					if (at_ == kBlock) { generate(block_, kBlock); at_ = 0; }
+					const int n = std::min(frames - done, kBlock - at_);
+					std::copy_n(block_ + at_ * 2, n * 2, stereo + done * 2);
+					at_ += n;
+					done += n;
+				}
+				return frames;
+			}
+			void rewind() override {}
+		private:
+			static constexpr int kBlock = 1024;
+			float block_[kBlock * 2]{};
+			int at_ = kBlock;
+		};
 	}
 
 	void init() {
-		if (ready || !IsAudioDeviceReady()) return;
-		SetAudioStreamBufferSizeDefault(1024);
-		stream = LoadAudioStream(kRate, 32, 2);
-		SetAudioStreamCallback(stream, callback);
-		PlayAudioStream(stream);
-		ready = true;
+		if (!playing && audio::ready()) playing = audio::mixer().play(std::make_unique<Source>());
 	}
 
 	void shutdown() {
-		if (!ready) return;
-		StopAudioStream(stream);
-		UnloadAudioStream(stream);
-		ready = false;
+		if (playing) audio::mixer().stop(playing);
+		playing = 0;
 	}
 
 	void setParams(const CarAudioParams& p) {
@@ -579,11 +586,7 @@ namespace rally::synth {
 		capturing = false;
 		std::lock_guard<std::mutex> lock(captureMtx);
 		if (captureBuf.empty()) return;
-		std::vector<short> pcm(captureBuf.size());
-		for (size_t i = 0; i < pcm.size(); ++i) pcm[i] = (short)std::clamp(captureBuf[i] * 32767.0f, -32768.0f, 32767.0f);
-		Wave w = { (unsigned)pcm.size(), (unsigned)kRate, 16, 1, pcm.data() };
-		ExportWave(w, wavPath.c_str());
-		log::info("audio: captured %.1f s to %s", pcm.size() / (float)kRate, wavPath.c_str());
+		if (audio::saveWav(wavPath, captureBuf, kRate)) log::info("audio: captured %.1f s to %s", captureBuf.size() / (float)kRate, wavPath.c_str());
 		captureBuf.clear();
 	}
 

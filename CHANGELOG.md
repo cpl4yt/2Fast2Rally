@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased - engine 1.0
+
+- Moved from raylib to The Prarie Engine 1.0. Looks, handling, saves and settings carry over, and co-op works with the previous version.
+- Fixed: the gamepad's stick and triggers did nothing by default (they were bound to a wheel).
+- Fixed: axes bound to a wheel or pedals were forgotten after a restart.
+- Fixed: the numbers on the doors were nearly black.
+- Removed the "Controller slot" setting: the gamepad in use is found by itself.
+- `--hidden` runs the automated tests with no window and no sound.
+
 ## Unreleased — career & garage
 
 **New**

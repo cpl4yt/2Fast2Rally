@@ -1,4 +1,5 @@
 #include "game/sfx.h"
+#include "core/app.h"
 #include "core/log.h"
 #include <algorithm>
 #include <filesystem>
@@ -8,7 +9,7 @@ namespace rally {
 		bool isAudio(const std::filesystem::path& p) {
 			std::string ext = p.extension().string();
 			std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-			return ext == ".wav" || ext == ".ogg" || ext == ".mp3" || ext == ".flac";
+			return ext == ".wav" || ext == ".ogg" || ext == ".mp3";
 		}
 		std::string lower(std::string s) {
 			std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return (char)std::tolower(c); });
@@ -31,39 +32,38 @@ namespace rally {
 	}
 
 	void Sfx::load(const std::string& root) {
-		if (loaded_ || !IsAudioDeviceReady()) return;
+		if (loaded_ || !audio::ready()) return;
 		int n = 0;
 		for (const char* sub : { "/ui", "/cues", "/garage" })
 			for (auto& p : listAudio(root + sub)) {
-				Sound s = LoadSound(p.string().c_str());
-				if (s.frameCount == 0) { log::warn("sfx: could not load %s", p.string().c_str()); continue; }
-				sounds_[baseName(lower(p.stem().string()))].push_back(s);
+				pe::AudioFile file;
+				if (!file.load(p.string())) { log::warn("sfx: could not load %s", p.string().c_str()); continue; }
+				sounds_[baseName(lower(p.stem().string()))].push_back({ file.decode() });
 				++n;
 			}
 		for (auto& p : listAudio(root + "/ambience")) {
-			Music m = LoadMusicStream(p.string().c_str());
-			if (m.frameCount == 0) { log::warn("sfx: could not load %s", p.string().c_str()); continue; }
-			m.looping = true;
-			loops_[lower(p.stem().string())].m = m;
+			pe::AudioFile file;
+			if (!file.load(p.string())) { log::warn("sfx: could not load %s", p.string().c_str()); continue; }
+			loops_[lower(p.stem().string())].file = std::move(file);
 			++n;
 		}
 		for (auto& p : listAudio(root + "/music")) {
-			Music m = LoadMusicStream(p.string().c_str());
-			if (m.frameCount == 0) { log::warn("sfx: could not load %s", p.string().c_str()); continue; }
-			tracks_.push_back(m);
+			pe::AudioFile file;
+			if (!file.load(p.string())) { log::warn("sfx: could not load %s", p.string().c_str()); continue; }
+			tracks_.push_back(std::move(file));
 		}
-		// With one track it simply loops; with several they play in turn.
-		for (Music& m : tracks_) m.looping = tracks_.size() == 1;
 		log::info("sfx: %d sounds/loops, %d music tracks", n, (int)tracks_.size());
 		loaded_ = true;
 	}
 
 	void Sfx::unload() {
 		if (!loaded_) return;
-		for (auto& kv : sounds_) for (Sound& s : kv.second) UnloadSound(s);
-		for (auto& kv : loops_) UnloadMusicStream(kv.second.m);
-		for (Music& m : tracks_) UnloadMusicStream(m);
+		pe::Mixer& mixer = audio::mixer();
+		for (auto& kv : sounds_) for (Sound& s : kv.second) mixer.stop(s.playing);
+		for (auto& kv : loops_) mixer.stop(kv.second.playing);
+		mixer.stop(musicPlaying_);
 		sounds_.clear(); loops_.clear(); tracks_.clear();
+		musicPlaying_ = 0;
 		loaded_ = false;
 	}
 
@@ -75,10 +75,9 @@ namespace rally {
 	void Sfx::play(const std::string& name, float volume, float pitchVar) {
 		auto it = sounds_.find(name);
 		if (it == sounds_.end() || it->second.empty()) return;
-		Sound& s = it->second[GetRandomValue(0, (int)it->second.size() - 1)];
-		SetSoundVolume(s, volume);
-		SetSoundPitch(s, 1.0f + pitchVar * (GetRandomValue(-100, 100) / 100.0f));
-		PlaySound(s);
+		Sound& s = it->second[(size_t)randomInt(0, (int)it->second.size() - 1)];
+		audio::mixer().stop(s.playing);   // the same recording starts over rather than doubling up
+		s.playing = audio::mixer().play(pe::playClip(s.clip), volume, 0.0f, 1.0f + pitchVar * (randomInt(-100, 100) / 100.0f));
 	}
 
 	void Sfx::setAmbience(const std::string& name, float volume) { ambName_ = name; ambVolume_ = volume; }
@@ -86,28 +85,27 @@ namespace rally {
 
 	void Sfx::update(float dt) {
 		if (!loaded_) return;
+		pe::Mixer& mixer = audio::mixer();
 		for (auto& kv : loops_) {
 			Loop& l = kv.second;
 			float target = kv.first == "crowd" ? crowdVolume_ : (kv.first == ambName_ ? ambVolume_ : 0.0f);
 			float step = dt * 0.8f;   // ~1.2 s crossfades
 			l.vol = l.vol < target ? std::min(target, l.vol + step) : std::max(target, l.vol - step);
 			if (l.vol > 0.001f) {
-				if (!l.playing) { PlayMusicStream(l.m); l.playing = true; }
-				SetMusicVolume(l.m, l.vol);
-				UpdateMusicStream(l.m);
+				if (!l.playing) l.playing = mixer.play(l.file.open(), l.vol, 0.0f, 1.0f, true);
+				mixer.setGain(l.playing, l.vol);
 			}
-			else if (l.playing) { StopMusicStream(l.m); l.playing = false; }
+			else if (l.playing) { mixer.stop(l.playing); l.playing = 0; }
 		}
 		if (!tracks_.empty()) {
-			// Keeps streaming at volume 0 (in a stage) so it resumes where it was.
-			Music& m = tracks_[track_];
-			if (!musicPlaying_) { PlayMusicStream(m); musicPlaying_ = true; }
-			SetMusicVolume(m, musicVolume_);
-			UpdateMusicStream(m);
-			if (tracks_.size() > 1 && !IsMusicStreamPlaying(m)) {
+			// Keeps playing at volume 0 (in a stage) so it resumes where it was.
+			// With one track it simply loops; with several they play in turn.
+			if (musicPlaying_ && !mixer.alive(musicPlaying_)) {
 				track_ = (track_ + 1) % (int)tracks_.size();
-				musicPlaying_ = false;
+				musicPlaying_ = 0;
 			}
+			if (!musicPlaying_) musicPlaying_ = mixer.play(tracks_[(size_t)track_].open(), musicVolume_, 0.0f, 1.0f, tracks_.size() == 1);
+			mixer.setGain(musicPlaying_, musicVolume_);
 		}
 	}
 }

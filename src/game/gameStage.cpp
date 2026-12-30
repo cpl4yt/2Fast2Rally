@@ -1,23 +1,24 @@
 #include "game/game.h"
+#include "core/app.h"
 #include "core/input.h"
 #include "core/ui.h"
 #include "core/log.h"
-#include "core/forceFeedback.h"
-#include <raymath.h>
-#include <rlgl.h>
+#include <pe/input/forceFeedback.h>
 #include <cmath>
 #include <ctime>
 #include <algorithm>
 
 namespace rally {
+	namespace ffb = pe::ffb;
+
 	namespace {
 		constexpr float kStep = 1.0f / 120.0f;
 
 		CarVisual lerpVisual(const CarVisual& a, const CarVisual& b, float t) {
 			CarVisual v = b;
-			v.position = Vector3Lerp(a.position, b.position, t);
-			v.rotation = QuaternionSlerp(a.rotation, b.rotation, t);
-			v.velocity = Vector3Lerp(a.velocity, b.velocity, t);
+			v.position = glm::mix(a.position, b.position, t);
+			v.rotation = glm::slerp(a.rotation, b.rotation, t);
+			v.velocity = glm::mix(a.velocity, b.velocity, t);
 			for (int i = 0; i < 4; ++i) v.wheelOffset[i] = a.wheelOffset[i] + (b.wheelOffset[i] - a.wheelOffset[i]) * t;
 			v.steerAngle = a.steerAngle + (b.steerAngle - a.steerAngle) * t;
 			v.steerInput = a.steerInput + (b.steerInput - a.steerInput) * t;
@@ -33,7 +34,7 @@ namespace rally {
 		}
 	}
 
-	void Game::setMessage(const std::string& m, Color c, float t) {
+	void Game::setMessage(const std::string& m, pe::Color c, float t) {
 		run_.message = m;
 		run_.messageColor = c;
 		run_.messageTimer = t;
@@ -52,16 +53,15 @@ namespace rally {
 		timeOfDay_ = t;
 
 		// Loading frame (building the stage blocks for a moment).
-		EndDrawing();
-		BeginDrawing();
-		ClearBackground(Color{ 16, 18, 22, 255 });
+		pe::ui::flush();
+		app().window().clear(pe::Color{ 16, 18, 22, 255 });
 		float s = ui::s();
-		ui::text("LOADING", GetScreenWidth() * 0.5f, GetScreenHeight() * 0.42f, 70 * s, ui::kAccent, ui::Center, true);
-		ui::text(stageDefs_[stageIndex_].name + "  -  " + cars_[carIndex_].name, GetScreenWidth() * 0.5f, GetScreenHeight() * 0.52f, 34 * s, ui::kText, ui::Center);
-		ui::text(role == Role::Driver ? "You are the DRIVER" : "You are the NAVIGATOR", GetScreenWidth() * 0.5f, GetScreenHeight() * 0.58f, 28 * s, ui::kTextDim, ui::Center);
-		EndDrawing();
-		BeginDrawing();
-		ClearBackground(BLACK);
+		ui::text("LOADING", pe::ui::screenSize().x * 0.5f, pe::ui::screenSize().y * 0.42f, 70 * s, ui::kAccent, ui::Center, true);
+		ui::text(stageDefs_[stageIndex_].name + "  -  " + cars_[carIndex_].name, pe::ui::screenSize().x * 0.5f, pe::ui::screenSize().y * 0.52f, 34 * s, ui::kText, ui::Center);
+		ui::text(role == Role::Driver ? "You are the DRIVER" : "You are the NAVIGATOR", pe::ui::screenSize().x * 0.5f, pe::ui::screenSize().y * 0.58f, 28 * s, ui::kTextDim, ui::Center);
+		pe::ui::flush();
+		app().window().present();
+		app().window().clear(pe::Color{ 0, 0, 0, 255 });
 
 		run_ = RunState{};
 		aiReverse_ = aiSlowTimer_ = aiStuckTimer_ = 0;
@@ -127,7 +127,7 @@ namespace rally {
 			run_.splitTimes[1] = r.value("split1", 0.0f);
 			if (role == Role::Driver && r.contains("pos")) {
 				auto p = r["pos"]; auto q = r["rot"];
-				Quaternion rot = { q[0], q[1], q[2], q[3] };
+				pe::Quat rot(q[3].get<float>(), q[0].get<float>(), q[1].get<float>(), q[2].get<float>());
 				car_.resetTo({ p[0], p[1].get<float>() + 0.3f, p[2] }, yawOf(rot));
 			}
 			for (size_t i = 0; i < notes_.size(); ++i)
@@ -182,7 +182,7 @@ namespace rally {
 			if (!driver && run_.aiDriver && input::pressed(Action::Camera)) navView_ = (navView_ + 1) % 4;
 		}
 		if (input::pressed(Action::Debug)) debugOverlay_ = !debugOverlay_;
-		if (IsKeyPressed(KEY_F5) && driver) {
+		if (inputs().pressed(pe::Key::F5) && driver) {
 			reloadCars();
 			if (carIndex_ < (int)cars_.size()) { car_.applySpec(cars_[carIndex_]); setMessage("Car tuning reloaded", ui::kAccent); }
 		}
@@ -240,7 +240,7 @@ namespace rally {
 		}
 		else {
 			// Navigator: interpolate the driver's snapshots ~100 ms in the past.
-			double now = GetTime();
+			double now = pe::Window::time();
 			double renderTime = now - 0.1;
 			if (snapshots_.size() >= 2) {
 				size_t i = 0;
@@ -302,16 +302,15 @@ namespace rally {
 		updateCamera(dt);
 		if (cockpitCluster()) {
 			// Gauges into a texture for the 3D instrument cluster behind the wheel.
-			if (dashRT_.id == 0) { dashRT_ = LoadRenderTexture(1024, 512); SetTextureFilter(dashRT_.texture, TEXTURE_FILTER_BILINEAR); }
-			BeginTextureMode(dashRT_);
-			ClearBackground(Color{ 8, 9, 12, 255 });
+			dashRT_.fit(1024, 512);
+			beginPicture(dashRT_, pe::Color{ 8, 9, 12, 255 });
 			drawDashboard(displayCar(), cars_[carIndex_], { 0, 0, 1024, 512 }, 1.2f);
-			EndTextureMode();
+			endPicture();
 		}
 		drawStage3D(run_.paused ? 0.0f : dt);
 		if (!hideHud_) drawHud();
 		if (fadeIn_ > 0.0f) {
-			DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(BLACK, std::min(1.0f, fadeIn_)));
+			pe::ui::canvas().rect({ 0, 0, pe::ui::screenSize().x, pe::ui::screenSize().y }, maths::fade(pe::Color{ 0, 0, 0, 255 }, std::min(1.0f, fadeIn_)));
 			fadeIn_ -= dt * 1.4f;
 		}
 	}
@@ -391,7 +390,7 @@ namespace rally {
 			synth::triggerImpact(strength);
 			run_.impactStrength = strength;
 			++run_.impactSeq;
-			particles_.emitImpact(car_.position(), Color{ 150, 140, 120, 180 }, 10);
+			particles_.emitImpact(car_.position(), pe::Color{ 150, 140, 120, 180 }, 10);
 			car_.lastImpact = 0.0f;
 		}
 		if (careerMode_ && career_.car() && run_.role == Role::Driver) {
@@ -439,7 +438,7 @@ namespace rally {
 		run_.progress = stage_.project(car_.position(), run_.hint, &run_.lateral);
 		const float hw = stage_.halfWidth();
 		RoadSample rs = stage_.sampleAt(run_.progress);
-		Vector3 p = car_.position();
+		pe::Vec3 p = car_.position();
 
 		if (run_.phase == RunPhase::Running) {
 			// Splits.
@@ -447,7 +446,7 @@ namespace rally {
 				run_.splitTimes[run_.splitIndex] = (float)(run_.stageTime + run_.penalties);
 				auto best = leaderboard_.bestSplits(stage_.def.id);
 				std::string msg = "SPLIT " + std::to_string(run_.splitIndex + 1) + "  " + ui::formatTime(run_.splitTimes[run_.splitIndex]);
-				Color c = ui::kAccent;
+				pe::Color c = ui::kAccent;
 				if ((int)best.size() > run_.splitIndex) {
 					double d = run_.splitTimes[run_.splitIndex] - best[run_.splitIndex];
 					msg += "   " + ui::formatTime(d, true);
@@ -480,7 +479,7 @@ namespace rally {
 			}
 			else {
 				run_.offRoadTimer += kStep;
-				run_.offRoadDist += Vector3Length(car_.velocity()) * kStep;
+				run_.offRoadDist += glm::length(car_.velocity()) * kStep;
 			}
 			bool lost = std::fabs(run_.lateral) > hw + 28.0f || p.y < rs.pos.y - 7.0f;
 			run_.lostTimer = lost ? run_.lostTimer + kStep : 0.0f;
@@ -503,7 +502,7 @@ namespace rally {
 	}
 
 	void Game::resetToRoad(bool penalty, const char* why) {
-		Vector3 cp = car_.position();
+		pe::Vec3 cp = car_.position();
 		log::info("reset: %s at s=%.0f lat=%.1f speed=%.1f pos=(%.0f,%.1f,%.0f) up=%.2f", why, run_.progress, run_.lateral, car_.speed() * 3.6f, cp.x, cp.y, cp.z, car_.up().y);
 		float s = std::max(stage_.startS - 10.0f, run_.progress - 6.0f);
 		RoadSample rs = stage_.sampleAt(s);
@@ -595,7 +594,7 @@ namespace rally {
 	void Game::aiDrive(DriveInput& in) {
 		const CarSpec& spec = cars_[carIndex_];
 		float speed = car_.speed();
-		Vector3 pos = car_.position();
+		pe::Vec3 pos = car_.position();
 		// Shorter look-ahead in tight corners so the AI doesn't cut the inside,
 		// and aim a little wide of the centre line.
 		float kHere = std::fabs(stage_.sampleAt(run_.progress + 6.0f).curvature);
@@ -603,10 +602,10 @@ namespace rally {
 		look = std::max(look, 3.0f);
 		RoadSample t = stage_.sampleAt(run_.progress + look);
 		float wide = std::clamp(kHere * 40.0f, 0.0f, 1.2f) * (t.curvature > 0 ? 1.0f : -1.0f); // + = toward the right
-		Vector3 aim = { t.pos.x + t.right.x * wide, t.pos.y, t.pos.z + t.right.y * wide };
-		Vector3 local = Vector3RotateByQuaternion(Vector3Subtract(aim, pos), QuaternionInvert(car_.rotation()));
+		pe::Vec3 aim = { t.pos.x + t.right.x * wide, t.pos.y, t.pos.z + t.right.y * wide };
+		pe::Vec3 local = glm::inverse(car_.rotation()) * (aim - pos);
 		float angle = std::atan2(-local.x, std::max(0.5f, local.z));
-		float maxSteer = spec.maxSteerDeg * DEG2RAD;
+		float maxSteer = spec.maxSteerDeg * maths::kDegToRad;
 		in.steer = std::clamp(angle * 1.6f / maxSteer, -1.0f, 1.0f);
 
 		// Target speed from upcoming curvature and grip.
@@ -713,7 +712,7 @@ namespace rally {
 
 	void Game::receiveCarState(const CarStatePacket& p) {
 		if (!snapshots_.empty() && p.seq <= snapshots_.back().pkt.seq) return;
-		snapshots_.push_back({ p, GetTime() });
+		snapshots_.push_back({ p, pe::Window::time() });
 		while (snapshots_.size() > 12) snapshots_.pop_front();
 
 		if (run_.phase != RunPhase::Finished) {
@@ -731,7 +730,7 @@ namespace rally {
 			run_.splitTimes[1] = p.splitTimes[1];
 			auto best = leaderboard_.bestSplits(stage_.def.id);
 			std::string msg = "SPLIT " + std::to_string(idx + 1) + "  " + ui::formatTime(run_.splitTimes[idx]);
-			Color c = ui::kAccent;
+			pe::Color c = ui::kAccent;
 			if ((int)best.size() > idx) {
 				double d = run_.splitTimes[idx] - best[idx];
 				msg += "   " + ui::formatTime(d, true);
@@ -760,42 +759,42 @@ namespace rally {
 	// ------------------------------------------------------------------
 	void Game::updateCamera(float dt) {
 		const CarVisual& v = displayCar();
-		Matrix rot = QuaternionToMatrix(v.rotation);
-		Vector3 fwd = Vector3Transform({ 0, 0, 1 }, rot);
-		Vector3 up = Vector3Transform({ 0, 1, 0 }, rot);
+		pe::Mat4 rot = glm::mat4_cast(v.rotation);
+		pe::Vec3 fwd = maths::at(rot, pe::Vec3{ 0, 0, 1 });
+		pe::Vec3 up = maths::at(rot, pe::Vec3{ 0, 1, 0 });
 		float carYaw = std::atan2(fwd.x, fwd.z);
 		if (!camInit_) { camYaw_ = carYaw; camInit_ = true; camPos_ = v.position; }
 		float dy = carYaw - camYaw_;
-		while (dy > PI) dy -= 2 * PI;
-		while (dy < -PI) dy += 2 * PI;
+		while (dy > maths::kPi) dy -= 2 * maths::kPi;
+		while (dy < -maths::kPi) dy += 2 * maths::kPi;
 		camYaw_ += dy * std::min(1.0f, dt * 5.0f);
-		Vector3 flat = { std::sin(camYaw_), 0, std::cos(camYaw_) };
+		pe::Vec3 flat = { std::sin(camYaw_), 0, std::cos(camYaw_) };
 		bool lookBack = input::down(Action::LookBack) && run_.role == Role::Driver;
-		if (lookBack) flat = Vector3Negate(flat);
+		if (lookBack) flat = -flat;
 
 		int mode;
 		if (run_.role == Role::Driver) mode = camMode_;
 		else mode = navView_ == 1 ? 0 : 4; // navigator: chase or co-driver seat
-		float speed = Vector3Length(v.velocity);
+		float speed = glm::length(v.velocity);
 		float fov = settings().fov + std::clamp(speed - 15.0f, 0.0f, 30.0f) * 0.2f;
 
 		// Gallery / photo cameras (marketing screenshots).
 		if (galleryCam_ >= 0) {
-			Vector3 f = Vector3Normalize({ fwd.x, 0, fwd.z });
-			Vector3 rt = { -f.z, 0, f.x }; // car's right, flattened
-			Vector3 c = v.position;
-			Vector3 pos = c, look = Vector3Add(c, { 0, 0.5f, 0 });
+			pe::Vec3 f = maths::unit(pe::Vec3{ fwd.x, 0, fwd.z });
+			pe::Vec3 rt = { -f.z, 0, f.x }; // car's right, flattened
+			pe::Vec3 c = v.position;
+			pe::Vec3 pos = c, look = c + pe::Vec3{ 0, 0.5f, 0 };
 			float gf = 45.0f;
 			switch (galleryCam_) {
-			case 0: pos = Vector3Add(Vector3Add(c, Vector3Scale(f, 7.5f)), Vector3Add(Vector3Scale(rt, 3.2f), { 0, 0.9f, 0 })); break;           // low front three-quarter
-			case 1: pos = Vector3Add(Vector3Add(c, Vector3Scale(rt, -7.5f)), Vector3Add(Vector3Scale(f, 1.5f), { 0, 1.3f, 0 })); break;         // side
+			case 0: pos = (c + f * 7.5f) + (rt * 3.2f) + pe::Vec3{ 0, 0.9f, 0 }; break;           // low front three-quarter
+			case 1: pos = (c + rt * (-7.5f)) + (f * 1.5f) + pe::Vec3{ 0, 1.3f, 0 }; break;         // side
 			case 2: { RoadSample rs = stage_.sampleAt(run_.progress + 24.0f);                                                              // roadside, car approaching
 				pos = { rs.pos.x + rs.right.x * (stage_.halfWidth() + 3.5f), rs.pos.y + 1.5f, rs.pos.z + rs.right.y * (stage_.halfWidth() + 3.5f) }; gf = 38.0f; } break;
-			case 3: pos = Vector3Add(Vector3Subtract(c, Vector3Scale(f, 15.0f)), { 0, 8.0f, 0 }); look = Vector3Add(c, Vector3Scale(f, 8.0f)); gf = 55.0f; break; // helicopter
-			default: pos = Vector3Add(Vector3Subtract(c, Vector3Scale(f, 5.5f)), Vector3Add(Vector3Scale(rt, 1.6f), { 0, 0.45f, 0 })); look = Vector3Add(Vector3Add(c, Vector3Scale(f, 12.0f)), { 0, 0.6f, 0 }); gf = 60.0f; break; // low rear
+			case 3: pos = (c - f * 15.0f) + pe::Vec3{ 0, 8.0f, 0 }; look = c + f * 8.0f; gf = 55.0f; break; // helicopter
+			default: pos = (c - f * 5.5f) + (rt * 1.6f) + pe::Vec3{ 0, 0.45f, 0 }; look = (c + f * 12.0f) + pe::Vec3{ 0, 0.6f, 0 }; gf = 60.0f; break; // low rear
 			}
 			pos.y = std::max(pos.y, stage_.heightAt(pos.x, pos.z) + 0.4f);
-			cam_.position = pos; cam_.target = look; cam_.up = { 0, 1, 0 }; cam_.fovy = gf; cam_.projection = CAMERA_PERSPECTIVE;
+			cam_.position = pos; cam_.target = look; cam_.up = { 0, 1, 0 }; cam_.fovY = gf;
 			return;
 		}
 
@@ -803,58 +802,58 @@ namespace rally {
 		// acceleration (spring-damper), jiggles on rough ground and jolts on impacts.
 		{
 			float k = settings().headMovement;
-			Vector3 accel = dt > 1e-4f ? Vector3Scale(Vector3Subtract(v.velocity, headPrevVel_), 1.0f / dt) : Vector3{};
+			pe::Vec3 accel = dt > 1e-4f ? ((v.velocity - headPrevVel_) * (1.0f / dt)) : pe::Vec3{};
 			headPrevVel_ = v.velocity;
-			if (Vector3Length(accel) > 120.0f) accel = {};   // resets / teleports
-			Matrix inv = MatrixTranspose(rot);
-			Vector3 la = Vector3Transform(accel, inv);         // car-local acceleration
-			Vector3 target = { std::clamp(-la.x * 0.004f, -0.05f, 0.05f), std::clamp(-la.y * 0.002f, -0.03f, 0.03f), std::clamp(-la.z * 0.004f, -0.05f, 0.05f) };
+			if (glm::length(accel) > 120.0f) accel = {};   // resets / teleports
+			pe::Mat4 inv = glm::transpose(rot);
+			pe::Vec3 la = maths::at(inv, accel);         // car-local acceleration
+			pe::Vec3 target = { std::clamp(-la.x * 0.004f, -0.05f, 0.05f), std::clamp(-la.y * 0.002f, -0.03f, 0.03f), std::clamp(-la.z * 0.004f, -0.05f, 0.05f) };
 			float st = std::min(dt, 0.05f);
-			Vector3 force = Vector3Subtract(Vector3Scale(Vector3Subtract(target, headOff_), 90.0f), Vector3Scale(headVel_, 12.0f));
-			headVel_ = Vector3Add(headVel_, Vector3Scale(force, st));
-			headOff_ = Vector3Add(headOff_, Vector3Scale(headVel_, st));
+			pe::Vec3 force = ((target - headOff_) * 90.0f) - headVel_ * 12.0f;
+			headVel_ = headVel_ + force * st;
+			headOff_ = headOff_ + headVel_ * st;
 			if (run_.impactSeq != headSeenImpact_) { headSeenImpact_ = run_.impactSeq; headShake_ = std::max(headShake_, run_.impactStrength * 0.05f); }
 			int loose = 0;
 			for (int i = 0; i < 4; ++i) if ((v.wheelContact & (1 << i)) && surfaceProps((Surface)v.wheelSurface[i]).loose) ++loose;
 			float rough = (loose / 4.0f) * std::min(1.0f, speed / 30.0f) * 0.004f;
 			float sh = headShake_ + rough;
-			headJitter_ = { (GetRandomValue(-100, 100) / 100.0f) * sh, (GetRandomValue(-100, 100) / 100.0f) * sh, 0 };
+			headJitter_ = { (randomInt(-100, 100) / 100.0f) * sh, (randomInt(-100, 100) / 100.0f) * sh, 0 };
 			headShake_ *= std::max(0.0f, 1.0f - dt * 6.0f);
 			if (k <= 0.0f) { headOff_ = headVel_ = headJitter_ = {}; }
 		}
-		auto attach = [&](Vector3 local, float pitchDown) {
+		auto attach = [&](pe::Vec3 local, float pitchDown) {
 			float k = settings().headMovement;
-			local = Vector3Add(local, Vector3Scale(Vector3Add(headOff_, headJitter_), k));
-			Vector3 eye = Vector3Add(v.position, Vector3Transform(local, rot));
-			Vector3 dir = Vector3Normalize(Vector3Subtract(fwd, Vector3Scale(up, pitchDown)));
-			if (lookBack) dir = Vector3Negate(dir);
+			local = local + (headOff_ + headJitter_) * k;
+			pe::Vec3 eye = v.position + maths::at(rot, local);
+			pe::Vec3 dir = maths::unit(fwd - up * pitchDown);
+			if (lookBack) dir = -dir;
 			cam_.position = eye;
-			cam_.target = Vector3Add(eye, dir);
-			cam_.up = Vector3Normalize(Vector3Lerp({ 0, 1, 0 }, up, 0.6f));
+			cam_.target = eye + dir;
+			cam_.up = maths::unit(glm::mix(pe::Vec3{ 0, 1, 0 }, up, 0.6f));
 		};
 
 		switch (mode) {
 		case 0:
 		case 1: {
 			float back = mode == 0 ? 6.4f : 4.4f, height = mode == 0 ? 2.3f : 1.65f;
-			Vector3 desired = Vector3Add(Vector3Subtract(v.position, Vector3Scale(flat, back)), { 0, height, 0 });
+			pe::Vec3 desired = (v.position - flat * back) + pe::Vec3{ 0, height, 0 };
 			float k = std::min(1.0f, dt * 9.0f);
-			camPos_ = Vector3Lerp(camPos_, desired, k);
+			camPos_ = glm::mix(camPos_, desired, k);
 			// Snap if far away (resets / teleports).
-			if (Vector3Distance(camPos_, desired) > 25.0f) camPos_ = desired;
+			if (glm::distance(camPos_, desired) > 25.0f) camPos_ = desired;
 			float ground = stage_.heightAt(camPos_.x, camPos_.z) + 0.5f;
 			if (camPos_.y < ground) camPos_.y = ground;
 			cam_.position = camPos_;
-			cam_.target = Vector3Add(Vector3Add(v.position, { 0, 0.9f, 0 }), Vector3Scale(flat, 2.5f));
+			cam_.target = (v.position + pe::Vec3{ 0, 0.9f, 0 }) + flat * 2.5f;
 			cam_.up = { 0, 1, 0 };
 			break;
 		}
 		case 2: attach(carRender_.bonnetEye(), 0.04f); fov -= 4; break;
-		case 3: attach(Vector3Add(carRender_.driverEye(), { 0, settings().seatHeight, settings().seatForward }), 0.1f); fov -= 8; break;
+		case 3: attach(carRender_.driverEye() + pe::Vec3{ 0, settings().seatHeight, settings().seatForward }, 0.1f); fov -= 8; break;
 		case 4: attach(carRender_.codriverEye(), 0.1f); fov -= 6; break;
 		}
-		cam_.fovy = fov;
-		cam_.projection = CAMERA_PERSPECTIVE;
+		cam_.fovY = fov;
+		
 	}
 
 	void Game::updateAudio(float dt) {
@@ -868,7 +867,7 @@ namespace rally {
 		p.cylinders = spec.cylinders;
 		p.throttle = v.throttle;
 		p.boost = spec.turbo ? v.boost : 0.0f;
-		p.speed = Vector3Length(v.velocity);
+		p.speed = glm::length(v.velocity);
 		float gravel = 0, skid = 0, snow = 0, grass = 0;
 		int contact = 0;
 		for (int i = 0; i < 4; ++i) {
@@ -907,7 +906,7 @@ namespace rally {
 			stoneTimer_ -= dt;
 			if (stoneTimer_ <= 0.0f) {
 				synth::playEffect("stones", 0.25f + 0.5f * std::min(1.0f, p.speed / 35.0f));
-				stoneTimer_ = GetRandomValue(8, 60) / 100.0f / (0.5f + p.gravel);
+				stoneTimer_ = randomInt(8, 60) / 100.0f / (0.5f + p.gravel);
 			}
 		}
 
@@ -992,24 +991,24 @@ namespace rally {
 
 	void Game::drawStage3D(float dt) {
 		const CarVisual& v = displayCar();
-		Matrix rot = QuaternionToMatrix(v.rotation);
-		Vector3 fwd = Vector3Transform({ 0, 0, 1 }, rot);
-		Vector3 lampPos = Vector3Add(v.position, Vector3Transform(carRender_.headlightLocal(), rot));
-		Vector3 lampDir = Vector3Normalize(Vector3Add(fwd, { 0, -0.07f, 0 }));
+		pe::Mat4 rot = glm::mat4_cast(v.rotation);
+		pe::Vec3 fwd = maths::at(rot, pe::Vec3{ 0, 0, 1 });
+		pe::Vec3 lampPos = v.position + maths::at(rot, carRender_.headlightLocal());
+		pe::Vec3 lampDir = maths::unit(fwd + pe::Vec3{ 0, -0.07f, 0 });
 		float lampScale = 1.0f;
 		if (v.lightsBroken & 1) lampScale -= 0.3f;
 		if (v.lightsBroken & 2) lampScale -= 0.3f;
 		if (v.lightsBroken & 4) lampScale -= 0.25f;
 		world_.beginFrame(cam_, lampPos, lampDir, true, lampScale);
 		world_.drawSky(cam_);
-		BeginMode3D(cam_);
+		begin3D(cam_);
 		world_.drawStage(cam_, settings().drawDistance);
 		const Environment& envL = world_.env();
 		float sceneLight = std::clamp(0.3f * (envL.ambient.x + envL.ambient.y + envL.ambient.z) + 0.25f * (envL.sunColor.x + envL.sunColor.y + envL.sunColor.z), 0.12f, 1.0f);
 		tyreMarks_.draw(cam_, sceneLight);
 		bool interior = galleryCam_ < 0 && ((run_.role == Role::Driver && camMode_ >= 2) || (run_.role == Role::Navigator && navView_ != 1));
 		carRender_.draw(world_, v, dt, world_.env().lampIntensity > 0.0f, interior ? CarView::Interior : CarView::Exterior);
-		if (cockpitCluster() && dashRT_.id) carRender_.drawCluster(world_, v, dashRT_.texture);
+		if (cockpitCluster() && dashRT_) carRender_.drawCluster(world_, v, dashRT_.color());
 		world_.drawWater();
 		{
 			const Environment& e = world_.env();
@@ -1017,6 +1016,5 @@ namespace rally {
 			particles_.draw(cam_, world_.particleTexture(), light);
 			particles_.drawWeather(cam_, dt, e.precipitation && !e.snowfall, e.snowfall, v.velocity, std::max(0.35f, light));
 		}
-		EndMode3D();
 	}
 }

@@ -1,7 +1,7 @@
 #include "game/stage.h"
+#include "core/app.h"
 #include "game/meshBuilder.h"
 #include "core/log.h"
-#include <raymath.h>
 #include <nlohmann/json.hpp>
 #include <fstream>
 #include <cmath>
@@ -104,7 +104,7 @@ namespace rally {
 			float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f);
 			return t * t * (3 - 2 * t);
 		}
-		Vector2 catmull(Vector2 p0, Vector2 p1, Vector2 p2, Vector2 p3, float t) {
+		pe::Vec2 catmull(pe::Vec2 p0, pe::Vec2 p1, pe::Vec2 p2, pe::Vec2 p3, float t) {
 			float t2 = t * t, t3 = t2 * t;
 			return {
 				0.5f * ((2 * p1.x) + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3),
@@ -117,17 +117,9 @@ namespace rally {
 	Stage::~Stage() { unload(); }
 
 	void Stage::unload() {
-		if (meshesBuilt) {
-			for (auto& c : chunks) UnloadMesh(c.mesh);
-			for (auto& m : roadMesh) if (m.vertexCount) UnloadMesh(m);
-			if (shoulderMesh.vertexCount) UnloadMesh(shoulderMesh);
-			if (markingsMesh.vertexCount) UnloadMesh(markingsMesh);
-			if (bridgeMesh.vertexCount) UnloadMesh(bridgeMesh);
-			if (waterMesh.vertexCount) UnloadMesh(waterMesh);
-		}
 		chunks.clear();
-		for (auto& m : roadMesh) m = Mesh{};
-		shoulderMesh = markingsMesh = bridgeMesh = waterMesh = Mesh{};
+		for (auto& m : roadMesh) m.destroy();
+		for (pe::Mesh* m : { &shoulderMesh, &markingsMesh, &bridgeMesh, &waterMesh }) m->destroy();
 		meshesBuilt = false;
 		samples.clear(); height.clear(); roadIdx.clear(); roadDist.clear();
 		props.clear(); banners.clear(); propGrid.clear(); dontCut.clear(); spectatorS.clear();
@@ -141,7 +133,7 @@ namespace rally {
 		noise = Noise(def.seed);
 		if (def.points.size() < 2) return false;
 		offroad = def.environment == "snow" ? Surface::Snow : (def.environment == "mountain" ? Surface::Grass : Surface::Dirt);
-		double t0 = GetTime();
+		double t0 = pe::Window::time();
 		buildSamples();
 		buildProfile();
 		buildHeightfield();
@@ -151,7 +143,7 @@ namespace rally {
 		startS = 25.0f;
 		splitS = { finishS * 0.36f, finishS * 0.68f };
 		log::info("stage: built '%s' (%.0f m, %d props, grid %dx%d) in %.2fs",
-			def.name.c_str(), length(), (int)props.size(), nx, nz, GetTime() - t0);
+			def.name.c_str(), length(), (int)props.size(), nx, nz, pe::Window::time() - t0);
 		return true;
 	}
 
@@ -168,14 +160,14 @@ namespace rally {
 
 	void Stage::buildSamples() {
 		// Dense Catmull-Rom through the control points, then resample at 1 m.
-		std::vector<Vector2> pts = def.points;
-		std::vector<Vector2> dense;
+		std::vector<pe::Vec2> pts = def.points;
+		std::vector<pe::Vec2> dense;
 		int n = (int)pts.size();
 		for (int i = 0; i < n - 1; ++i) {
-			Vector2 p0 = pts[std::max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[std::min(n - 1, i + 2)];
+			pe::Vec2 p0 = pts[std::max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[std::min(n - 1, i + 2)];
 			if (i == 0) p0 = { 2 * p1.x - p2.x, 2 * p1.y - p2.y };
 			if (i + 2 > n - 1) p3 = { 2 * p2.x - p1.x, 2 * p2.y - p1.y };
-			float segLen = Vector2Distance(p1, p2);
+			float segLen = glm::distance(p1, p2);
 			int steps = std::max(4, (int)(segLen / 0.5f));
 			for (int k = 0; k < steps; ++k) dense.push_back(catmull(p0, p1, p2, p3, (float)k / steps));
 		}
@@ -186,20 +178,20 @@ namespace rally {
 		s0.pos = { dense[0].x, 0, dense[0].y };
 		samples.push_back(s0);
 		float acc = 0.0f;
-		Vector2 last = dense[0];
+		pe::Vec2 last = dense[0];
 		for (size_t i = 1; i < dense.size(); ++i) {
-			Vector2 cur = dense[i];
-			float seg = Vector2Distance(last, cur);
+			pe::Vec2 cur = dense[i];
+			float seg = glm::distance(last, cur);
 			while (acc + seg >= 1.0f) {
 				float need = 1.0f - acc;
 				float tt = need / seg;
-				Vector2 p = Vector2Lerp(last, cur, tt);
+				pe::Vec2 p = glm::mix(last, cur, tt);
 				RoadSample rs;
 				rs.pos = { p.x, 0, p.y };
 				rs.s = (float)samples.size();
 				samples.push_back(rs);
 				last = p;
-				seg = Vector2Distance(last, cur);
+				seg = glm::distance(last, cur);
 				acc = 0.0f;
 			}
 			acc += seg;
@@ -210,14 +202,14 @@ namespace rally {
 		std::vector<float> heading(N);
 		for (int i = 0; i < N; ++i) {
 			int a = std::max(0, i - 1), b = std::min(N - 1, i + 1);
-			Vector2 d = { samples[b].pos.x - samples[a].pos.x, samples[b].pos.z - samples[a].pos.z };
-			d = Vector2Normalize(d);
+			pe::Vec2 d = { samples[b].pos.x - samples[a].pos.x, samples[b].pos.z - samples[a].pos.z };
+			d = maths::unit(d);
 			samples[i].dir = d;
 			samples[i].right = { -d.y, d.x };
 			heading[i] = std::atan2(d.x, d.y);
 			if (i > 0) {
-				while (heading[i] - heading[i - 1] > PI) heading[i] -= 2 * PI;
-				while (heading[i] - heading[i - 1] < -PI) heading[i] += 2 * PI;
+				while (heading[i] - heading[i - 1] > maths::kPi) heading[i] -= 2 * maths::kPi;
+				while (heading[i] - heading[i - 1] < -maths::kPi) heading[i] += 2 * maths::kPi;
 			}
 		}
 		for (int i = 0; i < N; ++i) {
@@ -261,8 +253,8 @@ namespace rally {
 			for (int i = 0; i < N; ++i) {
 				float d = samples[i].s - j.at;
 				float bump = 0.0f;
-				if (d > -14.0f && d <= 0.0f) bump = 0.5f * (1 - std::cos(PI * (d + 14.0f) / 14.0f));
-				else if (d > 0.0f && d < 22.0f) bump = 0.5f * (1 + std::cos(PI * d / 22.0f));
+				if (d > -14.0f && d <= 0.0f) bump = 0.5f * (1 - std::cos(maths::kPi * (d + 14.0f) / 14.0f));
+				else if (d > 0.0f && d < 22.0f) bump = 0.5f * (1 + std::cos(maths::kPi * d / 22.0f));
 				y[i] += bump * j.height;
 			}
 		}
@@ -473,14 +465,14 @@ namespace rally {
 		float t = s - i;
 		RoadSample a = samples[i];
 		const RoadSample& b = samples[i + 1];
-		a.pos = Vector3Lerp(a.pos, b.pos, t);
-		a.dir = Vector2Normalize(Vector2Lerp(a.dir, b.dir, t));
+		a.pos = glm::mix(a.pos, b.pos, t);
+		a.dir = maths::unit(glm::mix(a.dir, b.dir, t));
 		a.right = { -a.dir.y, a.dir.x };
 		a.s = s;
 		return a;
 	}
 
-	float Stage::project(Vector3 p, int& hint, float* lateral) const {
+	float Stage::project(pe::Vec3 p, int& hint, float* lateral) const {
 		int N = (int)samples.size();
 		if (N == 0) return 0;
 		auto d2 = [&](int i) {
@@ -519,7 +511,7 @@ namespace rally {
 		return std::clamp(s.s + along, 0.0f, length());
 	}
 
-	void Stage::nearbyStatics(Vector3 p, float radius, std::vector<PhysicsEngine::StaticBox>& out) const {
+	void Stage::nearbyStatics(pe::Vec3 p, float radius, std::vector<PhysicsEngine::StaticBox>& out) const {
 		out.clear();
 		int cx = (int)std::floor(p.x / 20.0f), cz = (int)std::floor(p.z / 20.0f);
 		int r = (int)std::ceil(radius / 20.0f);
@@ -577,8 +569,8 @@ namespace rally {
 			if (roadIdx[k] < 0) return true;
 			return roadDist[k] > minDist;
 		};
-		auto add = [&](PropKind kind, float x, float z, float scale, Color tint, bool collides) {
-			Prop p{ kind, { x, heightAt(x, z) - 0.1f, z }, rng.range(0, 2 * PI), scale, tint, collides };
+		auto add = [&](PropKind kind, float x, float z, float scale, pe::Color tint, bool collides) {
+			Prop p{ kind, { x, heightAt(x, z) - 0.1f, z }, rng.range(0, 2 * maths::kPi), scale, tint, collides };
 			props.push_back(p);
 		};
 		auto treeKind = [&]() {
@@ -587,7 +579,7 @@ namespace rally {
 			if (env == "mountain") return r < 0.35f ? PropKind::Oak : r < 0.6f ? PropKind::Oak2 : r < 0.85f ? PropKind::Pine : PropKind::DeadTree;
 			return r < 0.4f ? PropKind::Pine : r < 0.65f ? PropKind::Pine2 : r < 0.85f ? PropKind::Birch : PropKind::Birch2;
 		};
-		Color treeTint = env == "snow" ? Color{ 225, 235, 245, 255 } : WHITE;
+		pe::Color treeTint = env == "snow" ? pe::Color{ 225, 235, 245, 255 } : pe::Color{};
 
 		// Roadside trees.
 		int nTrees = (int)(L * (env == "mountain" ? 0.9f : 2.4f) * def.treeDensity);
@@ -619,7 +611,7 @@ namespace rally {
 			float x = rs.pos.x + rs.right.x * side * d, z = rs.pos.z + rs.right.y * side * d;
 			if (!clearOfRoad(x, z, hw + 2.5f)) continue;
 			PropKind k = (PropKind)((int)PropKind::Rock1 + rng.irange(0, 3));
-			add(k, x, z, rng.range(0.6f, 1.6f), env == "snow" ? Color{ 230, 235, 245, 255 } : WHITE, d < hw + 10.0f);
+			add(k, x, z, rng.range(0.6f, 1.6f), env == "snow" ? pe::Color{ 230, 235, 245, 255 } : pe::Color{}, d < hw + 10.0f);
 		}
 		// Grass tufts along the verges.
 		if (env != "snow") {
@@ -632,7 +624,7 @@ namespace rally {
 				float d = hw + rng.range(1.2f, 6.0f);
 				float x = rs.pos.x + rs.right.x * side * d, z = rs.pos.z + rs.right.y * side * d;
 				if (!clearOfRoad(x, z, hw + 1.0f)) continue;
-				add(PropKind::GrassTall, x, z, rng.range(0.7f, 1.3f), WHITE, false);
+				add(PropKind::GrassTall, x, z, rng.range(0.7f, 1.3f), pe::Color{}, false);
 			}
 		}
 		// Marker posts.
@@ -643,7 +635,7 @@ namespace rally {
 				float d = hw + 1.3f;
 				float x = rs.pos.x + rs.right.x * side * d, z = rs.pos.z + rs.right.y * side * d;
 				if (!clearOfRoad(x, z, hw + 1.0f)) continue; // hairpins: would sit on the other leg
-				add(PropKind::Post, x, z, 1.0f, WHITE, true);
+				add(PropKind::Post, x, z, 1.0f, pe::Color{}, true);
 			}
 		}
 		// "Don't cut" hazards: rocks/stumps on the inside of tight corners.
@@ -660,7 +652,7 @@ namespace rally {
 				float x = q.pos.x + q.right.x * side * d, z = q.pos.z + q.right.y * side * d;
 				if (!clearOfRoad(x, z, hw + 1.5f)) continue;
 				PropKind kind = env == "forest" && rng.uniform() < 0.4f ? PropKind::Stump : (PropKind)((int)PropKind::Rock1 + rng.irange(0, 2));
-				add(kind, x, z, kind == PropKind::Stump ? 1.3f : rng.range(0.55f, 0.8f), env == "snow" ? Color{ 225, 230, 240, 255 } : WHITE, true);
+				add(kind, x, z, kind == PropKind::Stump ? 1.3f : rng.range(0.55f, 0.8f), env == "snow" ? pe::Color{ 225, 230, 240, 255 } : pe::Color{}, true);
 			}
 			dontCut.push_back({ rs.s, side });
 			i += 30;
@@ -684,7 +676,7 @@ namespace rally {
 					const RoadSample q = sampleAt(rs.s + rng.range(-14, 14));
 					float d = hw + rng.range(9.0f, 13.0f);
 					float x = q.pos.x + q.right.x * side * d, z = q.pos.z + q.right.y * side * d;
-					static const Color jackets[] = { {200, 40, 40, 255}, {40, 90, 200, 255}, {240, 200, 40, 255}, {40, 150, 70, 255}, {230, 110, 20, 255}, {60, 60, 70, 255}, {180, 180, 190, 255} };
+					static const pe::Color jackets[] = { {200, 40, 40, 255}, {40, 90, 200, 255}, {240, 200, 40, 255}, {40, 150, 70, 255}, {230, 110, 20, 255}, {60, 60, 70, 255}, {180, 180, 190, 255} };
 					Prop p{ PropKind::Spectator, { x, heightAt(x, z), z }, std::atan2(-side * q.right.x, -side * q.right.y), rng.range(0.92f, 1.08f), jackets[rng.irange(0, 6)], false };
 					props.push_back(p);
 				}
@@ -700,16 +692,16 @@ namespace rally {
 		}
 
 		// Banners / gantries.
-		auto banner = [&](float s, const char* text, Color c, bool gantry) {
+		auto banner = [&](float s, const char* text, pe::Color c, bool gantry) {
 			RoadSample rs = sampleAt(s);
 			banners.push_back({ rs.pos, std::atan2(rs.dir.x, rs.dir.y), def.width + 3.0f, text, c, gantry });
 		};
 		float fin = std::max(100.0f, L - 170.0f);
-		banner(25.0f, "START", Color{ 40, 160, 60, 255 }, true);
-		banner(fin * 0.36f, "SPLIT 1", Color{ 230, 160, 20, 255 }, false);
-		banner(fin * 0.68f, "SPLIT 2", Color{ 230, 160, 20, 255 }, false);
-		banner(fin, "FINISH", Color{ 200, 30, 30, 255 }, true);
-		banner(std::min(L - 2.0f, fin + 110.0f), "STOP", Color{ 200, 30, 30, 255 }, false);
+		banner(25.0f, "START", pe::Color{ 40, 160, 60, 255 }, true);
+		banner(fin * 0.36f, "SPLIT 1", pe::Color{ 230, 160, 20, 255 }, false);
+		banner(fin * 0.68f, "SPLIT 2", pe::Color{ 230, 160, 20, 255 }, false);
+		banner(fin, "FINISH", pe::Color{ 200, 30, 30, 255 }, true);
+		banner(std::min(L - 2.0f, fin + 110.0f), "STOP", pe::Color{ 200, 30, 30, 255 }, false);
 	}
 
 	// ------------------------------------------------------------------
@@ -732,22 +724,22 @@ namespace rally {
 			return h;
 		};
 		// Multiplied with the terrain texture (grass.png / generated snow).
-		Color base = env == "snow" ? Color{ 245, 248, 255, 255 } : env == "mountain" ? Color{ 235, 240, 220, 255 } : Color{ 225, 235, 215, 255 };
-		Color rock = env == "snow" ? Color{ 175, 180, 192, 255 } : Color{ 165, 150, 140, 255 };
+		pe::Color base = env == "snow" ? pe::Color{ 245, 248, 255, 255 } : env == "mountain" ? pe::Color{ 235, 240, 220, 255 } : pe::Color{ 225, 235, 215, 255 };
+		pe::Color rock = env == "snow" ? pe::Color{ 175, 180, 192, 255 } : pe::Color{ 165, 150, 140, 255 };
 		Noise colorNoise(def.seed + 99);
 		for (int cz0 = 0; cz0 < rnz; cz0 += chunkCells) {
 			for (int cx0 = 0; cx0 < rnx; cx0 += chunkCells) {
 				MeshBuilder mb;
 				int cx1 = std::min(rnx, cx0 + chunkCells), cz1 = std::min(rnz, cz0 + chunkCells);
 				float minY = 1e9f, maxY = -1e9f;
-				auto V = [&](int rx, int rz, Vector3& p, Vector3& n, Color& c) {
+				auto V = [&](int rx, int rz, pe::Vec3& p, pe::Vec3& n, pe::Color& c) {
 					int gx = rx * step, gz = rz * step;
 					p = { originX + gx * cell, vtxHeight(gx, gz), originZ + gz * cell };
 					int gx0 = std::max(0, gx - step), gx1 = std::min(nx - 1, gx + step);
 					int gz0 = std::max(0, gz - step), gz1 = std::min(nz - 1, gz + step);
 					float dhx = (height[(size_t)gz * nx + gx1] - height[(size_t)gz * nx + gx0]) / ((gx1 - gx0) * cell);
 					float dhz = (height[(size_t)gz1 * nx + gx] - height[(size_t)gz0 * nx + gx]) / ((gz1 - gz0) * cell);
-					n = Vector3Normalize({ -dhx, 1.0f, -dhz });
+					n = maths::unit(pe::Vec3{ -dhx, 1.0f, -dhz });
 					float slope = 1.0f - n.y;
 					float t = std::clamp((slope - 0.12f) * 4.0f, 0.0f, 1.0f);
 					float v = 0.88f + 0.24f * colorNoise.fbm(p.x / 30.0f, p.z / 30.0f, 3);
@@ -758,12 +750,12 @@ namespace rally {
 				};
 				for (int rz = cz0; rz < cz1; ++rz) {
 					for (int rx = cx0; rx < cx1; ++rx) {
-						Vector3 p[4], n[4]; Color c[4];
+						pe::Vec3 p[4], n[4]; pe::Color c[4];
 						V(rx, rz, p[0], n[0], c[0]);
 						V(rx + 1, rz, p[1], n[1], c[1]);
 						V(rx + 1, rz + 1, p[2], n[2], c[2]);
 						V(rx, rz + 1, p[3], n[3], c[3]);
-						Vector2 t[4];
+						pe::Vec2 t[4];
 						for (int q = 0; q < 4; ++q) t[q] = { p[q].x / 9.0f, p[q].z / 9.0f };
 						// CCW seen from above (+y): 0 -> 3 -> 2, 0 -> 2 -> 1
 						mb.vertex(p[0], n[0], t[0], c[0]); mb.vertex(p[3], n[3], t[3], c[3]); mb.vertex(p[2], n[2], t[2], c[2]);
@@ -774,7 +766,7 @@ namespace rally {
 				ch.mesh = mb.upload();
 				ch.bounds.min = { originX + cx0 * step * cell, minY, originZ + cz0 * step * cell };
 				ch.bounds.max = { originX + cx1 * step * cell, maxY, originZ + cz1 * step * cell };
-				chunks.push_back(ch);
+				chunks.push_back(std::move(ch));
 			}
 		}
 
@@ -783,28 +775,28 @@ namespace rally {
 		MeshBuilder shoulder, marks, bridge, water;
 		int N = (int)samples.size();
 		const int rs = 2;
-		Color white = WHITE;
-		Color shoulderCol = env == "snow" ? Color{ 225, 230, 240, 255 } : Color{ 120, 110, 90, 255 };
+		pe::Color white = pe::Color{};
+		pe::Color shoulderCol = env == "snow" ? pe::Color{ 225, 230, 240, 255 } : pe::Color{ 120, 110, 90, 255 };
 		for (int i = 0; i + rs < N; i += rs) {
 			const RoadSample& a = samples[i];
 			const RoadSample& b = samples[i + rs];
 			auto edge = [&](const RoadSample& s, float off, float lift) {
-				return Vector3{ s.pos.x + s.right.x * off, s.pos.y + lift, s.pos.z + s.right.y * off };
+				return pe::Vec3{ s.pos.x + s.right.x * off, s.pos.y + lift, s.pos.z + s.right.y * off };
 			};
 			float crownL = -0.07f;
-			Vector3 aL = edge(a, -hw, crownL + 0.04f), aR = edge(a, hw, crownL + 0.04f), aC = edge(a, 0, 0.04f);
-			Vector3 bL = edge(b, -hw, crownL + 0.04f), bR = edge(b, hw, crownL + 0.04f), bC = edge(b, 0, 0.04f);
+			pe::Vec3 aL = edge(a, -hw, crownL + 0.04f), aR = edge(a, hw, crownL + 0.04f), aC = edge(a, 0, 0.04f);
+			pe::Vec3 bL = edge(b, -hw, crownL + 0.04f), bR = edge(b, hw, crownL + 0.04f), bC = edge(b, 0, 0.04f);
 			float va = a.s / 2.5f, vb = b.s / 2.5f;
 			MeshBuilder& rb = roads[(int)a.surface];
 			// two halves for the crown; CCW from above with right = -x side...
-			Vector3 up = { 0, 1, 0 };
-			auto quadUp = [&](MeshBuilder& m, Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, Vector2 t0, Vector2 t1, Vector2 t2, Vector2 t3, Color c) {
+			pe::Vec3 up = { 0, 1, 0 };
+			auto quadUp = [&](MeshBuilder& m, pe::Vec3 p0, pe::Vec3 p1, pe::Vec3 p2, pe::Vec3 p3, pe::Vec2 t0, pe::Vec2 t1, pe::Vec2 t2, pe::Vec2 t3, pe::Color c) {
 				// p0,p1 at sample a (left->right), p2,p3 at sample b (right->left)
-				Vector3 n = Vector3Normalize(Vector3CrossProduct(Vector3Subtract(p3, p0), Vector3Subtract(p1, p0)));
-				if (n.y < 0) n = Vector3Negate(n);
+				pe::Vec3 n = maths::unit(glm::cross((p3 - p0), p1 - p0));
+				if (n.y < 0) n = -n;
 				(void)up;
 				// Emit with winding that faces up.
-				Vector3 cr = Vector3CrossProduct(Vector3Subtract(p1, p0), Vector3Subtract(p2, p0));
+				pe::Vec3 cr = glm::cross((p1 - p0), p2 - p0);
 				if (cr.y >= 0) {
 					m.vertex(p0, n, t0, c); m.vertex(p1, n, t1, c); m.vertex(p2, n, t2, c);
 					m.vertex(p0, n, t0, c); m.vertex(p2, n, t2, c); m.vertex(p3, n, t3, c);
@@ -821,7 +813,7 @@ namespace rally {
 				for (float side : { -1.0f, 1.0f }) {
 					float o0 = hw, o1 = hw + 1.0f, o2 = hw + 2.8f;
 					auto sp = [&](const RoadSample& s, float off) {
-						Vector3 p = edge(s, side * off, 0);
+						pe::Vec3 p = edge(s, side * off, 0);
 						p.y = heightAt(p.x, p.z) + 0.03f;
 						if (off == hw) p.y = s.pos.y + crownL + 0.035f;
 						return p;
@@ -833,12 +825,12 @@ namespace rally {
 					bool foreign = false;
 					for (const RoadSample* rsp : { &a, &b })
 						for (float off : { o1, o2 }) {
-							Vector3 q = edge(*rsp, side * off, 0);
+							pe::Vec3 q = edge(*rsp, side * off, 0);
 							int ck = cellIndex(q.x, q.z);
 							if (ck >= 0 && roadIdx[ck] >= 0 && std::abs(roadIdx[ck] - i) > 25) foreign = true;
 						}
 					if (foreign) continue;
-					Color c0 = shoulderCol, c1 = shoulderCol;
+					pe::Color c0 = shoulderCol, c1 = shoulderCol;
 					c1.a = 255;
 					quadUp(shoulder, sp(a, o0), sp(a, o1), sp(b, o1), sp(b, o0), { 0, va }, { 0.3f, va }, { 0.3f, vb }, { 0, vb }, c0);
 					quadUp(shoulder, sp(a, o1), sp(a, o2), sp(b, o2), sp(b, o1), { 0.3f, va }, { 0.8f, va }, { 0.8f, vb }, { 0.3f, vb }, c1);
@@ -847,7 +839,7 @@ namespace rally {
 
 			// Tarmac markings: dashed centre line + solid edge lines.
 			if (a.surface == Surface::Tarmac && b.surface == Surface::Tarmac) {
-				Color mc = { 235, 235, 225, 255 };
+				pe::Color mc = { 235, 235, 225, 255 };
 				if (std::fmod(a.s, 9.0f) < 4.5f) {
 					quadUp(marks, edge(a, -0.08f, 0.055f), edge(a, 0.08f, 0.055f), edge(b, 0.08f, 0.055f), edge(b, -0.08f, 0.055f), {}, {}, {}, {}, mc);
 				}
@@ -860,21 +852,21 @@ namespace rally {
 			// Bridge deck, rails, pillars.
 			if (a.bridge) {
 				bool concrete = env == "mountain";
-				Color deck = concrete ? Color{ 150, 150, 150, 255 } : Color{ 120, 85, 55, 255 };
-				Color rail = concrete ? Color{ 190, 190, 190, 255 } : Color{ 95, 65, 40, 255 };
-				Vector3 mid = Vector3Lerp(a.pos, b.pos, 0.5f);
+				pe::Color deck = concrete ? pe::Color{ 150, 150, 150, 255 } : pe::Color{ 120, 85, 55, 255 };
+				pe::Color rail = concrete ? pe::Color{ 190, 190, 190, 255 } : pe::Color{ 95, 65, 40, 255 };
+				pe::Vec3 mid = glm::mix(a.pos, b.pos, 0.5f);
 				float yaw = std::atan2(a.dir.x, a.dir.y);
 				bridge.box({ mid.x, mid.y - 0.25f, mid.z }, { hw + 0.5f, 0.25f, rs * 0.5f + 0.05f }, deck, yaw);
 				for (float side : { -1.0f, 1.0f }) {
-					Vector3 rp = edge(a, side * (hw + 0.35f), 0);
+					pe::Vec3 rp = edge(a, side * (hw + 0.35f), 0);
 					bridge.box({ rp.x, rp.y + 0.5f, rp.z }, { 0.07f, 0.5f, 0.07f }, rail, yaw);
-					Vector3 rm = { (edge(a, side * (hw + 0.35f), 0).x + edge(b, side * (hw + 0.35f), 0).x) * 0.5f, mid.y + 1.0f,
+					pe::Vec3 rm = { (edge(a, side * (hw + 0.35f), 0).x + edge(b, side * (hw + 0.35f), 0).x) * 0.5f, mid.y + 1.0f,
 								   (edge(a, side * (hw + 0.35f), 0).z + edge(b, side * (hw + 0.35f), 0).z) * 0.5f };
 					bridge.box(rm, { 0.06f, 0.06f, rs * 0.5f + 0.05f }, rail, yaw);
 				}
 				if (((int)a.s) % 10 == 0) {
 					for (float side : { -1.0f, 1.0f }) {
-						Vector3 pp = edge(a, side * (hw - 0.5f), 0);
+						pe::Vec3 pp = edge(a, side * (hw - 0.5f), 0);
 						bridge.box({ pp.x, pp.y - 5.0f, pp.z }, { 0.35f, 4.8f, 0.35f }, deck, yaw);
 					}
 				}
@@ -884,12 +876,12 @@ namespace rally {
 		for (auto& br : def.bridges) {
 			RoadSample a = sampleAt(br.from - 12), b = sampleAt(br.to + 12);
 			float y = std::min(a.pos.y, b.pos.y) - 6.6f;
-			Vector3 c = Vector3Lerp(a.pos, b.pos, 0.5f);
-			float len = Vector3Distance(a.pos, b.pos) * 0.5f + 10.0f;
+			pe::Vec3 c = glm::mix(a.pos, b.pos, 0.5f);
+			float len = glm::distance(a.pos, b.pos) * 0.5f + 10.0f;
 			float yaw = std::atan2(a.dir.x, a.dir.y);
-			Matrix m = MatrixMultiply(MatrixRotateY(yaw + PI * 0.5f), MatrixTranslate(c.x, y, c.z));
-			Vector3 q[4] = { {-len, 0, -30}, {len, 0, -30}, {len, 0, 30}, {-len, 0, 30} };
-			for (auto& v : q) v = Vector3Transform(v, m);
+			pe::Mat4 m = maths::move({ c.x, y, c.z }) * maths::turnY(yaw + maths::kPi * 0.5f);
+			pe::Vec3 q[4] = { {-len, 0, -30}, {len, 0, -30}, {len, 0, 30}, {-len, 0, 30} };
+			for (auto& v : q) v = maths::at(m, v);
 			water.vertex(q[0], { 0, 1, 0 }, { 0, 0 }, { 60, 110, 140, 200 });
 			water.vertex(q[3], { 0, 1, 0 }, { 0, 1 }, { 60, 110, 140, 200 });
 			water.vertex(q[2], { 0, 1, 0 }, { 1, 1 }, { 60, 110, 140, 200 });
@@ -908,7 +900,7 @@ namespace rally {
 	// ------------------------------------------------------------------
 	// Map
 	// ------------------------------------------------------------------
-	void drawStageMap(const Stage& stage, Rectangle r, float carS, Vector3 carPos, float carYaw, bool) {
+	void drawStageMap(const Stage& stage, pe::Rect r, float carS, pe::Vec3 carPos, float carYaw, bool) {
 		if (stage.samples.empty()) return;
 		float minX = 1e9f, minZ = 1e9f, maxX = -1e9f, maxZ = -1e9f;
 		for (size_t i = 0; i < stage.samples.size(); i += 8) {
@@ -923,29 +915,27 @@ namespace rally {
 		float offX = r.x + pad + ((r.width - 2 * pad) - (maxX - minX) * sc) * 0.5f;
 		float offY = r.y + pad + ((r.height - 2 * pad) - (maxZ - minZ) * sc) * 0.5f;
 		// Map x is mirrored so that "left" on screen is the driver's left when heading north (+z up).
-		auto toMap = [&](Vector3 p) { return Vector2{ offX + (maxX - p.x) * sc, offY + (maxZ - p.z) * sc }; };
-		Vector2 prev = toMap(stage.samples[0].pos);
+		auto toMap = [&](pe::Vec3 p) { return pe::Vec2{ offX + (maxX - p.x) * sc, offY + (maxZ - p.z) * sc }; };
+		pe::Vec2 prev = toMap(stage.samples[0].pos);
 		for (size_t i = 4; i < stage.samples.size(); i += 4) {
-			Vector2 cur = toMap(stage.samples[i].pos);
+			pe::Vec2 cur = toMap(stage.samples[i].pos);
 			bool done = stage.samples[i].s < carS;
-			Color c = done ? Color{ 255, 176, 0, 255 } : Color{ 220, 220, 225, 255 };
-			if (stage.samples[i].bridge) c = Color{ 120, 170, 230, 255 };
-			DrawLineEx(prev, cur, 3.0f, c);
+			pe::Color c = done ? pe::Color{ 255, 176, 0, 255 } : pe::Color{ 220, 220, 225, 255 };
+			if (stage.samples[i].bridge) c = pe::Color{ 120, 170, 230, 255 };
+			shapes::line(prev, cur, 3.0f, c);
 			prev = cur;
 		}
-		auto marker = [&](float s, Color c) {
-			Vector2 p = toMap(stage.sampleAt(s).pos);
-			DrawCircleV(p, 5, c);
+		auto marker = [&](float s, pe::Color c) {
+			pe::Vec2 p = toMap(stage.sampleAt(s).pos);
+			pe::ui::canvas().circle(p, 5, c);
 		};
 		marker(stage.startS, { 40, 200, 80, 255 });
 		for (float s : stage.splitS) marker(s, { 255, 190, 30, 255 });
 		marker(stage.finishS, { 230, 50, 50, 255 });
-		Vector2 cp = toMap(carPos);
-		Vector2 fwd = { -std::sin(carYaw), -std::cos(carYaw) };
-		Vector2 side = { -fwd.y, fwd.x };
-		DrawTriangle({ cp.x + fwd.x * 10, cp.y + fwd.y * 10 }, { cp.x - fwd.x * 6 - side.x * 6, cp.y - fwd.y * 6 - side.y * 6 },
-			{ cp.x - fwd.x * 6 + side.x * 6, cp.y - fwd.y * 6 + side.y * 6 }, { 255, 60, 60, 255 });
-		DrawTriangle({ cp.x + fwd.x * 10, cp.y + fwd.y * 10 }, { cp.x - fwd.x * 6 + side.x * 6, cp.y - fwd.y * 6 + side.y * 6 },
-			{ cp.x - fwd.x * 6 - side.x * 6, cp.y - fwd.y * 6 - side.y * 6 }, { 255, 60, 60, 255 });
+		pe::Vec2 cp = toMap(carPos);
+		pe::Vec2 fwd = { -std::sin(carYaw), -std::cos(carYaw) };
+		pe::Vec2 side = { -fwd.y, fwd.x };
+		pe::ui::canvas().triangle({ cp.x + fwd.x * 10, cp.y + fwd.y * 10 }, { cp.x - fwd.x * 6 - side.x * 6, cp.y - fwd.y * 6 - side.y * 6 }, { cp.x - fwd.x * 6 + side.x * 6, cp.y - fwd.y * 6 + side.y * 6 }, { 255, 60, 60, 255 });
+		pe::ui::canvas().triangle({ cp.x + fwd.x * 10, cp.y + fwd.y * 10 }, { cp.x - fwd.x * 6 + side.x * 6, cp.y - fwd.y * 6 + side.y * 6 }, { cp.x - fwd.x * 6 - side.x * 6, cp.y - fwd.y * 6 - side.y * 6 }, { 255, 60, 60, 255 });
 	}
 }

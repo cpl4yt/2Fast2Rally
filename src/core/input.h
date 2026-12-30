@@ -32,8 +32,8 @@ namespace rally {
 		bool shifterHeld();       // gears are bound to a physical H-shifter (reported every frame)
 
 		// Rebinding helpers for the controls menu.
-		int pollAnyKey();                              // keyboard key pressed this frame, 0 if none
-		int pollAnyPadButton();                        // raylib pad button pressed this frame, 0 if none
+		pe::Key pollAnyKey();                          // keyboard key pressed this frame, None if none
+		pe::PadButton pollAnyPadButton();              // pad button pressed this frame, None if none
 		int pollAnyJoyButton();                        // DirectInput button: (device+1)*1000+button, 0 if none
 		void beginAxisCapture();                       // snapshot current axis values
 		bool pollAxisCapture(AxisBinding& out);        // true once an axis moved enough

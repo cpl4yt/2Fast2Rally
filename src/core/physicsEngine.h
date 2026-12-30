@@ -1,6 +1,7 @@
 #pragma once
-#include <raylib.h>
-#include <raymath.h>
+#include <pe/math/types.h>
+#include <pe/math/color.h>
+#include "core/maths.h"
 #include <vector>
 #include <functional>
 
@@ -45,20 +46,20 @@ namespace rally {
 
 		struct Body {
 			// --- Shape (oriented box) ---
-			Vector3 halfExtents{ 0.5f, 0.5f, 0.5f };
+			pe::Vec3 halfExtents{ 0.5f, 0.5f, 0.5f };
 
 			// --- State ---
-			Vector3 position{ 0.0f, 0.0f, 0.0f };  // center of mass, world space
-			Quaternion orientation{ 0.0f, 0.0f, 0.0f, 1.0f };
-			Vector3 linearVelocity{ 0.0f, 0.0f, 0.0f };
-			Vector3 angularVelocity{ 0.0f, 0.0f, 0.0f };
+			pe::Vec3 position{ 0.0f, 0.0f, 0.0f };  // center of mass, world space
+			pe::Quat orientation{ 1.0f, 0.0f, 0.0f, 0.0f };   // w, x, y, z
+			pe::Vec3 linearVelocity{ 0.0f, 0.0f, 0.0f };
+			pe::Vec3 angularVelocity{ 0.0f, 0.0f, 0.0f };
 
 			// --- Mass properties ---
 			// invMass == 0 means infinite mass (immovable). Set via
 			// setMass()/makeLandlocked() rather than by hand so the inertia
 			// tensor stays consistent with the shape.
 			float invMass = 1.0f;
-			Matrix invInertiaLocal = MatrixIdentity(); // 0 matrix when rotation is locked/infinite
+			pe::Mat4 invInertiaLocal = pe::Mat4(1.0f); // 0 matrix when rotation is locked/infinite
 
 			// --- Material ---
 			float friction = 0.6f;
@@ -100,7 +101,7 @@ namespace rally {
 			// Extra local-space points tested against the terrain on top of the
 			// box's 8 corners (vehicle roof, panel middles) so a body rests on
 			// its real outline instead of sinking until a corner touches.
-			std::vector<Vector3> probes;
+			std::vector<pe::Vec3> probes;
 
 			// --- Per-step outputs (read by the caller after step()) ---
 			// grounded: had a support contact whose normal pointed
@@ -115,8 +116,8 @@ namespace rally {
 		};
 
 		struct StaticBox {
-			Vector3 center;
-			Vector3 halfExtents;
+			pe::Vec3 center;
+			pe::Vec3 halfExtents;
 			float friction = 0.9f;
 			float restitution = 0.0f;
 		};
@@ -157,9 +158,9 @@ namespace rally {
 		// Applies a world-space impulse (N*s) at a world-space point, changing
 		// both linear and angular velocity. Used by the vehicle's suspension
 		// and tire forces, which are computed outside the contact solver.
-		void applyImpulseAtPoint(int id, Vector3 impulse, Vector3 worldPoint);
+		void applyImpulseAtPoint(int id, pe::Vec3 impulse, pe::Vec3 worldPoint);
 		// World-space inverse inertia of a body (zero if rotation is locked).
-		Matrix inverseInertiaWorld(int id) const;
+		pe::Mat4 inverseInertiaWorld(int id) const;
 
 		// Advances the simulation by dt seconds. `nearbyStatics` are the
 		// immovable world colliders close enough to matter this frame (the
@@ -172,13 +173,13 @@ namespace rally {
 		// fresh each step. Solving happens on these; results are written
 		// back into the persistent dynamic bodies at the end.
 		struct Collider {
-			Vector3 position;
-			Quaternion orientation;
-			Vector3 halfExtents;
-			Vector3 linearVelocity;
-			Vector3 angularVelocity;
+			pe::Vec3 position;
+			pe::Quat orientation;
+			pe::Vec3 halfExtents;
+			pe::Vec3 linearVelocity;
+			pe::Vec3 angularVelocity;
 			float invMass;
-			Matrix invInertiaWorld;
+			pe::Mat4 invInertiaWorld;
 			float friction;
 			float restitution;
 			int bodyId; // -1 for statics / terrain
@@ -186,13 +187,13 @@ namespace rally {
 
 		struct Contact {
 			int a, b;              // indices into the per-step collider list
-			Vector3 point;
-			Vector3 normal;        // unit, points from a toward b
+			pe::Vec3 point;
+			pe::Vec3 normal;        // unit, points from a toward b
 			float penetration;
 
 			// Precomputed at solve prep:
-			Vector3 rA, rB;        // contact point relative to each center
-			Vector3 tangent1, tangent2;
+			pe::Vec3 rA, rB;        // contact point relative to each center
+			pe::Vec3 tangent1, tangent2;
 			float normalMass;
 			float tangentMass1, tangentMass2;
 			float velocityBias;
@@ -213,7 +214,7 @@ namespace rally {
 
 		bool validId(int id) const { return id >= 0 && id < (int)bodies.size() && bodies[id].active; }
 
-		Matrix worldInverseInertia(const Body& b) const;
+		pe::Mat4 worldInverseInertia(const Body& b) const;
 
 		// Box/box manifold via SAT. Fills `out` with up to 8 contacts
 		// (normal from a to b) and returns the count, 0 if separated.
@@ -223,6 +224,6 @@ namespace rally {
 		// `contacts` with `terrainIndex` as the static side.
 		void collideTerrain(int colliderIndex, int terrainIndex);
 
-		Vector3 terrainNormal(float x, float z) const;
+		pe::Vec3 terrainNormal(float x, float z) const;
 	};
 }

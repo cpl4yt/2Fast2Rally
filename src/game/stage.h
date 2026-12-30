@@ -1,5 +1,8 @@
 #pragma once
-#include <raylib.h>
+#include <pe/math/types.h>
+#include <pe/math/color.h>
+#include <pe/gfx/mesh.h>
+#include <pe/math/rect.h>
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -39,7 +42,7 @@ namespace rally {
 		float terrainAmplitude = 20.0f;
 		float terrainScale = 260.0f;
 		float treeDensity = 1.0f;
-		std::vector<Vector2> points;         // control points (x, z)
+		std::vector<pe::Vec2> points;         // control points (x, z)
 		std::vector<SurfaceSegment> surfaceSegments;
 		std::vector<Range> bridges;
 		std::vector<JumpDef> jumps;
@@ -52,9 +55,9 @@ namespace rally {
 	bool saveStageDef(const std::string& path, const StageDef& def);
 
 	struct RoadSample {
-		Vector3 pos{};      // centre line, road surface height
-		Vector2 dir{};      // xz unit tangent
-		Vector2 right{};    // xz unit right
+		pe::Vec3 pos{};      // centre line, road surface height
+		pe::Vec2 dir{};      // xz unit tangent
+		pe::Vec2 right{};    // xz unit right
 		float s = 0;        // distance from stage origin
 		float curvature = 0;// rad/m, + = left
 		Surface surface = Surface::Gravel;
@@ -68,10 +71,10 @@ namespace rally {
 
 	struct Prop {
 		PropKind kind;
-		Vector3 pos;
+		pe::Vec3 pos;
 		float yaw;
 		float scale;
-		Color tint;
+		pe::Color tint;
 		bool collides;
 	};
 
@@ -81,22 +84,25 @@ namespace rally {
 	const PropCollision& propCollision(PropKind k);
 
 	struct Banner {
-		Vector3 pos;
+		pe::Vec3 pos;
 		float yaw;
 		float width;
 		std::string text;
-		Color color;
+		pe::Color color;
 		bool gantry;
 	};
 
 	struct TerrainChunk {
-		Mesh mesh{};
-		BoundingBox bounds{};
+		pe::Mesh mesh{};
+		pe::Bounds bounds{};
 	};
 
 	class Stage : public Ground {
 	public:
+		Stage() = default;
 		~Stage();
+		Stage(Stage&&) = default;
+		Stage& operator=(Stage&&) = default;
 		// Builds everything (samples, heightfield, meshes, props). Expensive
 		// (~0.5-1.5 s) - call from a loading screen.
 		bool build(const StageDef& def, Weather weather, TimeOfDay tod, bool buildMeshes = true);
@@ -117,10 +123,10 @@ namespace rally {
 		// Progress (s) of the road point nearest p. `hint` (in/out) makes the
 		// search local; pass -1 for a full search. lateral = signed distance
 		// to the centre line (+ = right).
-		float project(Vector3 p, int& hint, float* lateral = nullptr) const;
+		float project(pe::Vec3 p, int& hint, float* lateral = nullptr) const;
 		float halfWidth() const { return def.width * 0.5f; }
 
-		void nearbyStatics(Vector3 p, float radius, std::vector<PhysicsEngine::StaticBox>& out) const;
+		void nearbyStatics(pe::Vec3 p, float radius, std::vector<PhysicsEngine::StaticBox>& out) const;
 
 		StageDef def;
 		Weather weather = Weather::Clear;
@@ -140,18 +146,18 @@ namespace rally {
 		std::vector<Prop> props;
 		std::vector<Banner> banners;
 		std::vector<TerrainChunk> chunks;
-		Mesh roadMesh[(int)Surface::Count]{};
-		Mesh shoulderMesh{};
-		Mesh markingsMesh{};
-		Mesh bridgeMesh{};
-		Mesh waterMesh{};
+		pe::Mesh roadMesh[(int)Surface::Count]{};
+		pe::Mesh shoulderMesh{};
+		pe::Mesh markingsMesh{};
+		pe::Mesh bridgeMesh{};
+		pe::Mesh waterMesh{};
 		bool meshesBuilt = false;
 		Surface offroad = Surface::Grass;
 		float baseHeight(float x, float z) const;
 
 		// Corners with a rock/stump on the inside (pace note "don't cut").
 		// x = s of the hazard, y = side (-1 left, +1 right).
-		std::vector<Vector2> dontCut;
+		std::vector<pe::Vec2> dontCut;
 		// Spectator groups (s positions) - used for "caution" notes.
 		std::vector<float> spectatorS;
 
@@ -168,5 +174,5 @@ namespace rally {
 	};
 
 	// Draws a stage map (2D) into a rectangle: road line, checkpoints, car.
-	void drawStageMap(const Stage& stage, Rectangle r, float carS, Vector3 carPos, float carYaw, bool northUp);
+	void drawStageMap(const Stage& stage, pe::Rect r, float carS, pe::Vec3 carPos, float carYaw, bool northUp);
 }

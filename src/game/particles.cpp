@@ -1,6 +1,6 @@
 #include "game/particles.h"
-#include <raymath.h>
-#include <rlgl.h>
+#include "core/flat.h"
+#include "core/maths.h"
 #include <cmath>
 #include <algorithm>
 
@@ -13,16 +13,16 @@ namespace rally {
 	void Particles::emitForCar(const CarVisual& v, const CarSpec& spec, float dt, int quality, bool backfire) {
 		if (quality <= 0) return;
 		float density = quality == 1 ? 0.4f : 1.0f;
-		float speed = Vector3Length(v.velocity);
-		Matrix bodyM = MatrixMultiply(QuaternionToMatrix(v.rotation), MatrixTranslate(v.position.x, v.position.y, v.position.z));
+		float speed = glm::length(v.velocity);
+		pe::Mat4 bodyM = maths::move({ v.position.x, v.position.y, v.position.z }) * glm::mat4_cast(v.rotation);
 
 		for (int i = 0; i < 4; ++i) {
 			if (!(v.wheelContact & (1 << i))) continue;
 			Surface surf = (Surface)v.wheelSurface[i];
 			const SurfaceProps& sp = surfaceProps(surf);
 			bool front = i < 2, left = (i % 2) == 0;
-			Vector3 local = { left ? spec.trackHalf : -spec.trackHalf, spec.mountY - v.wheelOffset[i] - spec.wheelRadius + 0.1f, front ? spec.frontAxleZ : spec.rearAxleZ };
-			Vector3 wp = Vector3Transform(local, bodyM);
+			pe::Vec3 local = { left ? spec.trackHalf : -spec.trackHalf, spec.mountY - v.wheelOffset[i] - spec.wheelRadius + 0.1f, front ? spec.frontAxleZ : spec.rearAxleZ };
+			pe::Vec3 wp = maths::at(bodyM, local);
 			float slip = v.wheelSlip[i];
 			float rate = 0.0f;
 			if (sp.loose) rate = (speed * 0.9f + slip * 40.0f) * density;   // dust trail even when gripping
@@ -31,7 +31,7 @@ namespace rally {
 			for (int k = 0; k < n; ++k) {
 				Particle p{};
 				p.pos = { wp.x + (frand() - 0.5f) * 0.3f, wp.y, wp.z + (frand() - 0.5f) * 0.3f };
-				Vector3 back = Vector3Scale(v.velocity, -0.15f - frand() * 0.2f);
+				pe::Vec3 back = v.velocity * (-0.15f - frand() * 0.2f);
 				if (sp.loose) {
 					p.vel = { back.x + (frand() - 0.5f) * 3.0f, 1.0f + frand() * 2.5f + slip * 2.0f, back.z + (frand() - 0.5f) * 3.0f };
 					p.color = sp.dust;
@@ -60,9 +60,9 @@ namespace rally {
 				for (int k = 0; k < stones; ++k) {
 					Particle p{};
 					p.pos = wp;
-					Vector3 back = Vector3Scale(v.velocity, -0.3f);
+					pe::Vec3 back = v.velocity * (-0.3f);
 					p.vel = { back.x + (frand() - 0.5f) * 4, 2.0f + frand() * 3, back.z + (frand() - 0.5f) * 4 };
-					p.color = surf == Surface::Snow ? Color{ 250, 250, 255, 255 } : Color{ (unsigned char)(sp.dust.r * 0.6f), (unsigned char)(sp.dust.g * 0.6f), (unsigned char)(sp.dust.b * 0.6f), 255 };
+					p.color = surf == Surface::Snow ? pe::Color{ 250, 250, 255, 255 } : pe::Color{ (unsigned char)(sp.dust.r * 0.6f), (unsigned char)(sp.dust.g * 0.6f), (unsigned char)(sp.dust.b * 0.6f), 255 };
 					p.size = 0.08f; p.growth = 0;
 					p.maxLife = p.life = 0.8f;
 					p.drag = 0.2f; p.gravity = 9.8f;
@@ -72,12 +72,12 @@ namespace rally {
 		}
 
 		// Exhaust (rear left).
-		Vector3 ex = Vector3Transform({ -0.45f, -spec.halfExtents.y + 0.06f, -spec.halfExtents.z - 0.12f }, bodyM);
-		Vector3 exDir = Vector3Transform({ 0, 0, -1 }, QuaternionToMatrix(v.rotation));
+		pe::Vec3 ex = maths::at(bodyM, pe::Vec3{ -0.45f, -spec.halfExtents.y + 0.06f, -spec.halfExtents.z - 0.12f });
+		pe::Vec3 exDir = maths::at(glm::mat4_cast(v.rotation), pe::Vec3{ 0, 0, -1 });
 		if (frand() < (0.1f + v.throttle * 0.5f) * density) {
 			Particle p{};
 			p.pos = ex;
-			p.vel = Vector3Add(Vector3Scale(exDir, 1.0f), Vector3Scale(v.velocity, 0.6f));
+			p.vel = (exDir * 1.0f) + v.velocity * 0.6f;
 			p.color = { 120, 120, 125, 50 };
 			p.size = 0.15f; p.growth = 1.2f;
 			p.maxLife = p.life = 0.8f;
@@ -88,7 +88,7 @@ namespace rally {
 			for (int k = 0; k < 6; ++k) {
 				Particle p{};
 				p.pos = ex;
-				p.vel = Vector3Add(Vector3Scale(exDir, 4.0f + frand() * 3), Vector3Scale(v.velocity, 0.9f));
+				p.vel = (exDir * (4.0f + frand() * 3)) + v.velocity * 0.9f;
 				p.color = { 255, (unsigned char)(140 + frand() * 80), 40, 255 };
 				p.size = 0.25f + frand() * 0.15f; p.growth = -0.6f;
 				p.maxLife = p.life = 0.12f + frand() * 0.08f;
@@ -99,7 +99,7 @@ namespace rally {
 		}
 	}
 
-	void Particles::emitImpact(Vector3 pos, Color c, int count) {
+	void Particles::emitImpact(pe::Vec3 pos, pe::Color c, int count) {
 		for (int k = 0; k < count; ++k) {
 			Particle p{};
 			p.pos = pos;
@@ -116,34 +116,32 @@ namespace rally {
 		for (Particle& p : parts_) {
 			p.life -= dt;
 			p.vel.y -= p.gravity * dt;
-			p.vel = Vector3Scale(p.vel, 1.0f - std::min(1.0f, p.drag * dt));
-			p.pos = Vector3Add(p.pos, Vector3Scale(p.vel, dt));
+			p.vel = p.vel * (1.0f - std::min(1.0f, p.drag * dt));
+			p.pos = p.pos + p.vel * dt;
 			p.size = std::max(0.02f, p.size + p.growth * dt);
 		}
 		parts_.erase(std::remove_if(parts_.begin(), parts_.end(), [](const Particle& p) { return p.life <= 0; }), parts_.end());
 	}
 
-	void Particles::draw(const Camera3D& cam, Texture2D tex, float light) {
+	void Particles::draw(const pe::Camera& cam, const pe::Texture& tex, float light) {
 		if (parts_.empty()) return;
-		rlDrawRenderBatchActive();
-		rlDisableDepthMask();
+		// Upright, turned to the camera.
+		const pe::Vec3 right = maths::unit(glm::cross(cam.target - cam.position, cam.up)), up(0, 1, 0);
 		for (int pass = 0; pass < 2; ++pass) {
-			if (pass == 1) BeginBlendMode(BLEND_ADDITIVE);
 			for (const Particle& p : parts_) {
 				if (p.additive != (pass == 1)) continue;
 				float t = p.life / p.maxLife;
-				Color c = p.color;
+				pe::Color c = p.color;
 				c.a = (unsigned char)(c.a * std::min(1.0f, t * 1.5f));
 				if (!p.additive) { c.r = (unsigned char)(c.r * light); c.g = (unsigned char)(c.g * light); c.b = (unsigned char)(c.b * light); }
-				DrawBillboard(cam, tex, p.pos, p.size, c);
+				const pe::Vec3 x = right * (p.size * 0.5f), y = up * (p.size * 0.5f);
+				flat::quad(p.pos - x - y, p.pos + x - y, p.pos + x + y, p.pos - x + y, c);
 			}
-			rlDrawRenderBatchActive();
-			if (pass == 1) EndBlendMode();
+			flat::draw(&tex, pass == 1, false);
 		}
-		rlEnableDepthMask();
 	}
 
-	void Particles::drawWeather(const Camera3D& cam, float dt, bool rain, bool snow, Vector3 carVel, float light) {
+	void Particles::drawWeather(const pe::Camera& cam, float dt, bool rain, bool snow, pe::Vec3 carVel, float light) {
 		if (!rain && !snow) { drops_.clear(); return; }
 		const int count = snow ? 900 : 700;
 		const float R = snow ? 22.0f : 16.0f;
@@ -151,32 +149,30 @@ namespace rally {
 			drops_.resize(count);
 			for (auto& d : drops_) d.p = { cam.position.x + (frand() - 0.5f) * 2 * R, cam.position.y + (frand() - 0.3f) * R, cam.position.z + (frand() - 0.5f) * 2 * R };
 		}
-		Vector3 fall = snow ? Vector3{ 0.4f, -1.6f, 0.2f } : Vector3{ 0.5f, -14.0f, 0.3f };
+		pe::Vec3 fall = snow ? pe::Vec3{ 0.4f, -1.6f, 0.2f } : pe::Vec3{ 0.5f, -14.0f, 0.3f };
 		accum_ += dt;
-		rlDrawRenderBatchActive();
-		rlDisableDepthMask();
 		for (auto& d : drops_) {
-			Vector3 v = fall;
+			pe::Vec3 v = fall;
 			if (snow) {
 				v.x += std::sin(accum_ * 1.3f + d.p.y) * 0.5f;
 				v.z += std::cos(accum_ * 1.1f + d.p.x) * 0.5f;
 			}
-			d.p = Vector3Add(d.p, Vector3Scale(v, dt));
+			d.p = d.p + v * dt;
 			// Wrap around the camera box.
-			Vector3 rel = Vector3Subtract(d.p, cam.position);
+			pe::Vec3 rel = d.p - cam.position;
 			if (rel.x > R) d.p.x -= 2 * R; else if (rel.x < -R) d.p.x += 2 * R;
 			if (rel.z > R) d.p.z -= 2 * R; else if (rel.z < -R) d.p.z += 2 * R;
 			if (rel.y < -R * 0.4f) d.p.y += R * 1.2f; else if (rel.y > R * 0.8f) d.p.y -= R * 1.2f;
 			if (snow) {
-				DrawCube(d.p, 0.05f, 0.05f, 0.05f, Color{ (unsigned char)(255 * light), (unsigned char)(255 * light), (unsigned char)(255 * light), 220 });
+				flat::cube(d.p, 0.05f, pe::Color{ (unsigned char)(255 * light), (unsigned char)(255 * light), (unsigned char)(255 * light), 220 });
 			}
 			else {
-				Vector3 streak = Vector3Subtract(fall, Vector3Scale(carVel, 0.6f));
-				Vector3 tail = Vector3Subtract(d.p, Vector3Scale(streak, 0.035f));
-				DrawLine3D(d.p, tail, Color{ (unsigned char)(200 * light), (unsigned char)(210 * light), (unsigned char)(225 * light), 110 });
+				pe::Vec3 streak = fall - carVel * 0.6f;
+				pe::Vec3 tail = d.p - streak * 0.035f;
+				flat::line(d.p, tail, pe::Color{ (unsigned char)(200 * light), (unsigned char)(210 * light), (unsigned char)(225 * light), 110 });
 			}
 		}
-		rlDrawRenderBatchActive();
-		rlEnableDepthMask();
+		flat::draw(nullptr, false, false);
+		flat::drawLines();
 	}
 }

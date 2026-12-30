@@ -12,7 +12,7 @@ namespace rally {
 
 		std::vector<PartDef> buildDefs() {
 			std::vector<PartDef> d;
-			auto add = [&](std::string id, std::string name, PartCat cat, int bolts, float price, std::vector<std::string> blockers, Vector3 where, std::string info) {
+			auto add = [&](std::string id, std::string name, PartCat cat, int bolts, float price, std::vector<std::string> blockers, pe::Vec3 where, std::string info) {
 				PartDef p; p.id = id; p.name = name; p.cat = cat; p.bolts = bolts; p.price = price; p.blockers = blockers; p.where = where; p.info = info;
 				d.push_back(p);
 				return (int)d.size() - 1;
@@ -37,7 +37,7 @@ namespace rally {
 			// --- Per wheel ---
 			for (int w = 0; w < 4; ++w) {
 				std::string t = kWheelTag[w], nm = kWheelName[w];
-				Vector3 at = { (w % 2 == 0) ? 0.78f : -0.78f, -0.12f, w < 2 ? 1.25f : -1.22f };
+				pe::Vec3 at = { (w % 2 == 0) ? 0.78f : -0.78f, -0.12f, w < 2 ? 1.25f : -1.22f };
 				int i;
 				i = add("wheel_" + t, "Wheel & tyre " + std::string(nm), PartCat::Wheels, 5, 160, {}, at, "Tread wears with sliding; sharp rocks puncture it. Five wheel nuts - leave them loose and it falls off.");
 				d[i].wheel = w;
@@ -246,7 +246,7 @@ namespace rally {
 		// --- Impacts: where the car was hit decides what breaks ---
 		if (v.impactCount != seenImpacts_) {
 			seenImpacts_ = v.impactCount;
-			Vector3 L = v.lastImpactLocal;
+			pe::Vec3 L = v.lastImpactLocal;
 			float hit = std::sqrt(L.x * L.x + L.z * L.z);
 			float sev = std::max(0.0f, hit - 4.0f) * 0.035f;
 			auto loosen = [&](const char* id, float chance) {

@@ -1,8 +1,9 @@
 #pragma once
-#include <raylib.h>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
+#include "core/audio.h"
 
 namespace rally {
 	// Recorded sounds played from the game thread: menu blips, stage cues,
@@ -29,15 +30,17 @@ namespace rally {
 		void update(float dt);
 
 	private:
-		struct Loop { Music m{}; float vol = 0.0f; bool playing = false; };
+		// `playing` is a mixer id, 0 = stopped.
+		struct Sound { std::shared_ptr<const pe::AudioClip> clip; int playing = 0; };
+		struct Loop { pe::AudioFile file; float vol = 0.0f; int playing = 0; };
 		std::map<std::string, std::vector<Sound>> sounds_;
 		std::map<std::string, Loop> loops_;    // ambience/*, incl. "crowd"
 		std::string ambName_;
 		float ambVolume_ = 0.0f, crowdVolume_ = 0.0f;
-		std::vector<Music> tracks_;
+		std::vector<pe::AudioFile> tracks_;
 		int track_ = 0;
+		int musicPlaying_ = 0;
 		float musicVolume_ = 0.0f;
-		bool musicPlaying_ = false;
 		bool loaded_ = false;
 	};
 }

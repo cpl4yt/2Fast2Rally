@@ -23,36 +23,36 @@ namespace rally {
 		const float PLAYER_BAUMGARTE = 0.06f;
 		const float PLAYER_MAX_VELOCITY = 3.0f;
 
-		Vector3 add(Vector3 a, Vector3 b) { return Vector3Add(a, b); }
-		Vector3 sub(Vector3 a, Vector3 b) { return Vector3Subtract(a, b); }
-		Vector3 scale(Vector3 v, float s) { return Vector3Scale(v, s); }
-		float   dot(Vector3 a, Vector3 b) { return Vector3DotProduct(a, b); }
-		Vector3 cross(Vector3 a, Vector3 b) { return Vector3CrossProduct(a, b); }
+		pe::Vec3 add(pe::Vec3 a, pe::Vec3 b) { return a + b; }
+		pe::Vec3 sub(pe::Vec3 a, pe::Vec3 b) { return a - b; }
+		pe::Vec3 scale(pe::Vec3 v, float s) { return v * s; }
+		float   dot(pe::Vec3 a, pe::Vec3 b) { return glm::dot(a, b); }
+		pe::Vec3 cross(pe::Vec3 a, pe::Vec3 b) { return glm::cross(a, b); }
 
 		// v transformed by a 3x3 matrix (rotation/inertia); translation ignored.
-		Vector3 mat3Mul(const Matrix& m, Vector3 v) {
+		pe::Vec3 mat3Mul(const pe::Mat4& m, pe::Vec3 v) {
 			return {
-				m.m0 * v.x + m.m4 * v.y + m.m8 * v.z,
-				m.m1 * v.x + m.m5 * v.y + m.m9 * v.z,
-				m.m2 * v.x + m.m6 * v.y + m.m10 * v.z
+				m[0][0] * v.x + m[1][0] * v.y + m[2][0] * v.z,
+				m[0][1] * v.x + m[1][1] * v.y + m[2][1] * v.z,
+				m[0][2] * v.x + m[1][2] * v.y + m[2][2] * v.z
 			};
 		}
 
 		// The three world-space unit axes of an oriented box.
-		void boxAxes(const Quaternion& q, Vector3 axes[3]) {
-			Matrix r = QuaternionToMatrix(q);
-			axes[0] = { r.m0, r.m1, r.m2 };
-			axes[1] = { r.m4, r.m5, r.m6 };
-			axes[2] = { r.m8, r.m9, r.m10 };
+		void boxAxes(const pe::Quat& q, pe::Vec3 axes[3]) {
+			pe::Mat4 r = glm::mat4_cast(q);
+			axes[0] = { r[0][0], r[0][1], r[0][2] };
+			axes[1] = { r[1][0], r[1][1], r[1][2] };
+			axes[2] = { r[2][0], r[2][1], r[2][2] };
 		}
 
 		// The eight world-space corners of an oriented box.
-		void boxVertices(Vector3 center, const Vector3 axes[3], Vector3 e, Vector3 out[8]) {
+		void boxVertices(pe::Vec3 center, const pe::Vec3 axes[3], pe::Vec3 e, pe::Vec3 out[8]) {
 			for (int i = 0; i < 8; ++i) {
 				float sx = (i & 1) ? 1.0f : -1.0f;
 				float sy = (i & 2) ? 1.0f : -1.0f;
 				float sz = (i & 4) ? 1.0f : -1.0f;
-				Vector3 v = center;
+				pe::Vec3 v = center;
 				v = add(v, scale(axes[0], sx * e.x));
 				v = add(v, scale(axes[1], sy * e.y));
 				v = add(v, scale(axes[2], sz * e.z));
@@ -61,7 +61,7 @@ namespace rally {
 		}
 
 		// Projection radius of a box onto a unit axis L.
-		float projectRadius(const Vector3 axes[3], Vector3 e, Vector3 L) {
+		float projectRadius(const pe::Vec3 axes[3], pe::Vec3 e, pe::Vec3 L) {
 			return e.x * std::fabs(dot(axes[0], L)) +
 			       e.y * std::fabs(dot(axes[1], L)) +
 			       e.z * std::fabs(dot(axes[2], L));
@@ -69,13 +69,13 @@ namespace rally {
 
 		// Clip a convex polygon against a half-space { x : dot(n, x) <= d }.
 		// Sutherland-Hodgman on one plane. Keeps points on the inside.
-		void clipToPlane(std::vector<Vector3>& poly, Vector3 n, float d) {
+		void clipToPlane(std::vector<pe::Vec3>& poly, pe::Vec3 n, float d) {
 			if (poly.empty()) return;
-			std::vector<Vector3> out;
+			std::vector<pe::Vec3> out;
 			out.reserve(poly.size() + 1);
 			for (size_t i = 0; i < poly.size(); ++i) {
-				Vector3 cur = poly[i];
-				Vector3 nxt = poly[(i + 1) % poly.size()];
+				pe::Vec3 cur = poly[i];
+				pe::Vec3 nxt = poly[(i + 1) % poly.size()];
 				float dc = dot(n, cur) - d;
 				float dn = dot(n, nxt) - d;
 				bool curIn = dc <= 0.0f;
@@ -89,14 +89,14 @@ namespace rally {
 			poly.swap(out);
 		}
 
-		float extentOnAxis(Vector3 e, int axis) {
+		float extentOnAxis(pe::Vec3 e, int axis) {
 			return axis == 0 ? e.x : axis == 1 ? e.y : e.z;
 		}
 
 		// The face of a box (4 vertices) whose outward normal is most
 		// aligned with `dir`. Returns the outward normal too.
-		void bestFace(Vector3 center, const Vector3 axes[3], Vector3 e, Vector3 dir,
-		              Vector3 faceOut[4], Vector3& normalOut) {
+		void bestFace(pe::Vec3 center, const pe::Vec3 axes[3], pe::Vec3 e, pe::Vec3 dir,
+		              pe::Vec3 faceOut[4], pe::Vec3& normalOut) {
 			int bestAxis = 0;
 			float bestDot = -1.0f;
 			float sign = 1.0f;
@@ -111,9 +111,9 @@ namespace rally {
 			normalOut = scale(axes[bestAxis], sign);
 			int u = (bestAxis + 1) % 3;
 			int v = (bestAxis + 2) % 3;
-			Vector3 faceCenter = add(center, scale(normalOut, extentOnAxis(e, bestAxis)));
-			Vector3 au = scale(axes[u], extentOnAxis(e, u));
-			Vector3 av = scale(axes[v], extentOnAxis(e, v));
+			pe::Vec3 faceCenter = add(center, scale(normalOut, extentOnAxis(e, bestAxis)));
+			pe::Vec3 au = scale(axes[u], extentOnAxis(e, u));
+			pe::Vec3 av = scale(axes[v], extentOnAxis(e, v));
 			faceOut[0] = add(add(faceCenter, au), av);
 			faceOut[1] = sub(add(faceCenter, au), av);
 			faceOut[2] = sub(sub(faceCenter, au), av);
@@ -133,17 +133,17 @@ namespace rally {
 		contacts.reserve(256);
 	}
 
-	Matrix PhysicsEngine::worldInverseInertia(const Body& b) const {
+	pe::Mat4 PhysicsEngine::worldInverseInertia(const Body& b) const {
 		if (b.invMass == 0.0f || b.lockRotation || b.landlocked) {
 			// No angular response: return the zero matrix so every angular
 			// term in the solver drops out cleanly.
-			Matrix z{};
+			pe::Mat4 z{};
 			return z;
 		}
-		Matrix r = QuaternionToMatrix(b.orientation);
-		Matrix rt = MatrixTranspose(r);
+		pe::Mat4 r = glm::mat4_cast(b.orientation);
+		pe::Mat4 rt = glm::transpose(r);
 		// I_world^-1 = R * I_local^-1 * R^T
-		return MatrixMultiply(MatrixMultiply(r, b.invInertiaLocal), rt);
+		return rt * (b.invInertiaLocal * r);
 	}
 
 	int PhysicsEngine::addBody(const Body& body) {
@@ -185,7 +185,7 @@ namespace rally {
 		Body& b = bodies[id];
 		if (mass <= 0.0f) {
 			b.invMass = 0.0f;
-			b.invInertiaLocal = Matrix{};
+			b.invInertiaLocal = pe::Mat4{};
 			return;
 		}
 		b.invMass = 1.0f / mass;
@@ -198,11 +198,11 @@ namespace rally {
 		float iy = (1.0f / 12.0f) * mass * (w * w + d * d);
 		float iz = (1.0f / 12.0f) * mass * (w * w + h * h);
 
-		Matrix inv{};
-		inv.m0 = 1.0f / ix;
-		inv.m5 = 1.0f / iy;
-		inv.m10 = 1.0f / iz;
-		inv.m15 = 1.0f;
+		pe::Mat4 inv{};
+		inv[0][0] = 1.0f / ix;
+		inv[1][1] = 1.0f / iy;
+		inv[2][2] = 1.0f / iz;
+		inv[3][3] = 1.0f;
 		b.invInertiaLocal = inv;
 	}
 
@@ -212,30 +212,30 @@ namespace rally {
 		b.landlocked = landlocked;
 		if (landlocked) {
 			b.invMass = 0.0f;
-			b.invInertiaLocal = Matrix{};
+			b.invInertiaLocal = pe::Mat4{};
 			b.linearVelocity = { 0, 0, 0 };
 			b.angularVelocity = { 0, 0, 0 };
 			b.useGravity = false;
 		}
 	}
 
-	void PhysicsEngine::applyImpulseAtPoint(int id, Vector3 impulse, Vector3 worldPoint) {
+	void PhysicsEngine::applyImpulseAtPoint(int id, pe::Vec3 impulse, pe::Vec3 worldPoint) {
 		if (!validId(id)) return;
 		Body& b = bodies[id];
 		if (b.landlocked || b.invMass == 0.0f) return;
 		b.linearVelocity = add(b.linearVelocity, scale(impulse, b.invMass));
 		if (!b.lockRotation) {
-			Vector3 r = sub(worldPoint, b.position);
+			pe::Vec3 r = sub(worldPoint, b.position);
 			b.angularVelocity = add(b.angularVelocity, mat3Mul(worldInverseInertia(b), cross(r, impulse)));
 		}
 	}
 
-	Matrix PhysicsEngine::inverseInertiaWorld(int id) const {
-		if (!validId(id)) return Matrix{};
+	pe::Mat4 PhysicsEngine::inverseInertiaWorld(int id) const {
+		if (!validId(id)) return pe::Mat4{};
 		return worldInverseInertia(bodies[id]);
 	}
 
-	Vector3 PhysicsEngine::terrainNormal(float x, float z) const {
+	pe::Vec3 PhysicsEngine::terrainNormal(float x, float z) const {
 		// Central differences of the height field give the surface slope;
 		// the upward normal is (-dh/dx, 1, -dh/dz) normalized.
 		const float eps = 0.5f;
@@ -243,22 +243,22 @@ namespace rally {
 		float hR = terrainHeight(x + eps, z);
 		float hD = terrainHeight(x, z - eps);
 		float hU = terrainHeight(x, z + eps);
-		Vector3 n = { (hL - hR) / (2.0f * eps), 1.0f, (hD - hU) / (2.0f * eps) };
-		return Vector3Normalize(n);
+		pe::Vec3 n = { (hL - hR) / (2.0f * eps), 1.0f, (hD - hU) / (2.0f * eps) };
+		return maths::unit(n);
 	}
 
 	int PhysicsEngine::collideBoxBox(const Collider& a, const Collider& b, Contact* out) const {
-		Vector3 axA[3], axB[3];
+		pe::Vec3 axA[3], axB[3];
 		boxAxes(a.orientation, axA);
 		boxAxes(b.orientation, axB);
-		Vector3 T = sub(b.position, a.position);
+		pe::Vec3 T = sub(b.position, a.position);
 
 		float bestOverlap = 1e30f;
 		int bestType = -1;   // 0 = face of A, 1 = face of B, 2 = edge-edge
 		int bestIndex = -1;  // which axis within its group
-		Vector3 bestAxis = { 0, 1, 0 };
+		pe::Vec3 bestAxis = { 0, 1, 0 };
 
-		auto testAxis = [&](Vector3 L, int type, int index) -> bool {
+		auto testAxis = [&](pe::Vec3 L, int type, int index) -> bool {
 			float lenSq = dot(L, L);
 			if (lenSq < 1e-8f) return true; // near-parallel edge cross: skip, not separating
 			L = scale(L, 1.0f / std::sqrt(lenSq));
@@ -289,17 +289,17 @@ namespace rally {
 		if (bestType == 2) {
 			int i = bestIndex / 3;
 			int j = bestIndex % 3;
-			Vector3 axisA = axA[i];
-			Vector3 axisB = axB[j];
+			pe::Vec3 axisA = axA[i];
+			pe::Vec3 axisB = axB[j];
 
 			// Pick the edge of each box on the side the normal points toward.
-			Vector3 pA = a.position;
+			pe::Vec3 pA = a.position;
 			for (int k = 0; k < 3; ++k) {
 				if (k == i) continue;
 				float s = dot(axA[k], bestAxis) >= 0.0f ? 1.0f : -1.0f;
 				pA = add(pA, scale(axA[k], s * extentOnAxis(a.halfExtents, k)));
 			}
-			Vector3 pB = b.position;
+			pe::Vec3 pB = b.position;
 			for (int k = 0; k < 3; ++k) {
 				if (k == j) continue;
 				float s = dot(axB[k], bestAxis) >= 0.0f ? -1.0f : 1.0f;
@@ -307,7 +307,7 @@ namespace rally {
 			}
 
 			// Closest points between infinite lines (pA,axisA) and (pB,axisB).
-			Vector3 r = sub(pA, pB);
+			pe::Vec3 r = sub(pA, pB);
 			float aa = dot(axisA, axisA);
 			float e = dot(axisA, axisB);
 			float f = dot(axisB, axisB);
@@ -321,8 +321,8 @@ namespace rally {
 			float extB = extentOnAxis(b.halfExtents, j);
 			s = std::max(-extA, std::min(extA, s));
 			t = std::max(-extB, std::min(extB, t));
-			Vector3 cA = add(pA, scale(axisA, s));
-			Vector3 cB = add(pB, scale(axisB, t));
+			pe::Vec3 cA = add(pA, scale(axisA, s));
+			pe::Vec3 cB = add(pB, scale(axisB, t));
 
 			out[0].point = scale(add(cA, cB), 0.5f);
 			out[0].normal = bestAxis;
@@ -334,20 +334,20 @@ namespace rally {
 		// --- Face case: clip the incident face against the reference face ---
 		const Collider* ref = (bestType == 0) ? &a : &b;
 		const Collider* inc = (bestType == 0) ? &b : &a;
-		const Vector3* refAxes = (bestType == 0) ? axA : axB;
-		const Vector3* incAxes = (bestType == 0) ? axB : axA;
+		const pe::Vec3* refAxes = (bestType == 0) ? axA : axB;
+		const pe::Vec3* incAxes = (bestType == 0) ? axB : axA;
 		// Reference normal points from ref outward toward inc.
-		Vector3 refNormal = (bestType == 0) ? bestAxis : scale(bestAxis, -1.0f);
+		pe::Vec3 refNormal = (bestType == 0) ? bestAxis : scale(bestAxis, -1.0f);
 
 		int refAxisIdx = bestIndex;
 		float refSign = dot(refAxes[refAxisIdx], refNormal) >= 0.0f ? 1.0f : -1.0f;
-		Vector3 refFaceCenter = add(ref->position,
+		pe::Vec3 refFaceCenter = add(ref->position,
 			scale(refAxes[refAxisIdx], refSign * extentOnAxis(ref->halfExtents, refAxisIdx)));
 
-		Vector3 incFace[4]; Vector3 incNormal;
+		pe::Vec3 incFace[4]; pe::Vec3 incNormal;
 		bestFace(inc->position, incAxes, inc->halfExtents, scale(refNormal, -1.0f), incFace, incNormal);
 
-		std::vector<Vector3> poly(incFace, incFace + 4);
+		std::vector<pe::Vec3> poly(incFace, incFace + 4);
 
 		// Side planes of the reference face (the two axes orthogonal to the
 		// reference normal), clipping the incident polygon to the face's
@@ -355,7 +355,7 @@ namespace rally {
 		for (int k = 0; k < 3; ++k) {
 			if (k == refAxisIdx) continue;
 			float ext = extentOnAxis(ref->halfExtents, k);
-			Vector3 sideAxis = refAxes[k];
+			pe::Vec3 sideAxis = refAxes[k];
 			float centerProj = dot(sideAxis, refFaceCenter);
 			clipToPlane(poly, sideAxis, centerProj + ext);
 			clipToPlane(poly, scale(sideAxis, -1.0f), -(centerProj - ext));
@@ -365,7 +365,7 @@ namespace rally {
 		// each becoming a contact with its own penetration depth.
 		int count = 0;
 		float refPlaneDist = dot(refNormal, refFaceCenter);
-		for (const Vector3& p : poly) {
+		for (const pe::Vec3& p : poly) {
 			float pen = refPlaneDist - dot(refNormal, p); // >0 means inside/behind ref face
 			if (pen < -PENETRATION_SLOP) continue;
 			if (count >= 8) break;
@@ -394,13 +394,13 @@ namespace rally {
 
 	void PhysicsEngine::collideTerrain(int colliderIndex, int terrainIndex) {
 		const Collider& c = colliders[colliderIndex];
-		Vector3 axes[3];
+		pe::Vec3 axes[3];
 		boxAxes(c.orientation, axes);
-		Vector3 boxVerts[8];
+		pe::Vec3 boxVerts[8];
 		boxVertices(c.position, axes, c.halfExtents, boxVerts);
-		std::vector<Vector3> verts(boxVerts, boxVerts + 8);
+		std::vector<pe::Vec3> verts(boxVerts, boxVerts + 8);
 		if (c.bodyId >= 0) {
-			for (const Vector3& lp : bodies[c.bodyId].probes)
+			for (const pe::Vec3& lp : bodies[c.bodyId].probes)
 				verts.push_back(add(c.position, add(add(scale(axes[0], lp.x), scale(axes[1], lp.y)), scale(axes[2], lp.z))));
 		}
 
@@ -476,12 +476,12 @@ namespace rally {
 			for (const StaticBox& sb : nearbyStatics) {
 				Collider col{};
 				col.position = sb.center;
-				col.orientation = QuaternionIdentity();
+				col.orientation = pe::Quat(1.0f, 0.0f, 0.0f, 0.0f);
 				col.halfExtents = sb.halfExtents;
 				col.linearVelocity = { 0, 0, 0 };
 				col.angularVelocity = { 0, 0, 0 };
 				col.invMass = 0.0f;
-				col.invInertiaWorld = Matrix{};
+				col.invInertiaWorld = pe::Mat4{};
 				col.friction = sb.friction;
 				col.restitution = sb.restitution;
 				col.bodyId = -1;
@@ -495,10 +495,10 @@ namespace rally {
 			{
 				Collider col{};
 				col.position = { 0, 0, 0 };
-				col.orientation = QuaternionIdentity();
+				col.orientation = pe::Quat(1.0f, 0.0f, 0.0f, 0.0f);
 				col.halfExtents = { 0, 0, 0 };
 				col.invMass = 0.0f;
-				col.invInertiaWorld = Matrix{};
+				col.invInertiaWorld = pe::Mat4{};
 				col.friction = 1.0f;
 				col.restitution = 0.0f;
 				col.bodyId = -1;
@@ -515,12 +515,12 @@ namespace rally {
 				// below so this O(N) amount of work isn't redone O(N) times
 				// per i (an O(N^2) sqrt call for what's really O(N) worth
 				// of values).
-				float rA = Vector3Length(colliders[i].halfExtents);
+				float rA = glm::length(colliders[i].halfExtents);
 				// Dynamic vs everything after it (other dynamics + statics).
 				for (int j = i + 1; j < terrainIndex; ++j) {
 					// Cheap sphere reject before the full SAT.
-					float rB = Vector3Length(colliders[j].halfExtents);
-					float d2 = Vector3LengthSqr(sub(colliders[j].position, colliders[i].position));
+					float rB = glm::length(colliders[j].halfExtents);
+					float d2 = glm::dot(sub(colliders[j].position, colliders[i].position), sub(colliders[j].position, colliders[i].position));
 					float rr = rA + rB;
 					if (d2 > rr * rr) continue;
 
@@ -553,11 +553,11 @@ namespace rally {
 							float playerFeet = player.position.y - player.halfExtents.y;
 							// Conservative world-space top of the (possibly
 							// rotated) other box.
-							Matrix om = QuaternionToMatrix(other.orientation);
+							pe::Mat4 om = glm::mat4_cast(other.orientation);
 							float otherTopExtent =
-								std::fabs(om.m1) * other.halfExtents.x +
-								std::fabs(om.m5) * other.halfExtents.y +
-								std::fabs(om.m9) * other.halfExtents.z;
+								std::fabs(om[0][1]) * other.halfExtents.x +
+								std::fabs(om[1][1]) * other.halfExtents.y +
+								std::fabs(om[2][1]) * other.halfExtents.z;
 							float otherTop = other.position.y + otherTopExtent;
 							if (otherTop <= playerFeet + stepOffset) continue;
 						}
@@ -581,24 +581,24 @@ namespace rally {
 				ct.normalImpulse = 0.0f;
 
 				// Effective mass along the normal.
-				Vector3 rnA = cross(ct.rA, ct.normal);
-				Vector3 rnB = cross(ct.rB, ct.normal);
+				pe::Vec3 rnA = cross(ct.rA, ct.normal);
+				pe::Vec3 rnB = cross(ct.rB, ct.normal);
 				float invMassSum = A.invMass + B.invMass
 					+ dot(ct.normal, cross(mat3Mul(A.invInertiaWorld, rnA), ct.rA))
 					+ dot(ct.normal, cross(mat3Mul(B.invInertiaWorld, rnB), ct.rB));
 				ct.normalMass = invMassSum > 0.0f ? 1.0f / invMassSum : 0.0f;
 
 				// Two tangent directions orthogonal to the normal.
-				Vector3 n = ct.normal;
-				Vector3 t1 = std::fabs(n.x) > 0.57f ? Vector3{ n.y, -n.x, 0.0f } : Vector3{ 0.0f, n.z, -n.y };
-				t1 = Vector3Normalize(t1);
-				Vector3 t2 = cross(n, t1);
+				pe::Vec3 n = ct.normal;
+				pe::Vec3 t1 = std::fabs(n.x) > 0.57f ? pe::Vec3{ n.y, -n.x, 0.0f } : pe::Vec3{ 0.0f, n.z, -n.y };
+				t1 = maths::unit(t1);
+				pe::Vec3 t2 = cross(n, t1);
 				ct.tangent1 = t1;
 				ct.tangent2 = t2;
 
-				auto tangentMass = [&](Vector3 tdir) {
-					Vector3 rtA = cross(ct.rA, tdir);
-					Vector3 rtB = cross(ct.rB, tdir);
+				auto tangentMass = [&](pe::Vec3 tdir) {
+					pe::Vec3 rtA = cross(ct.rA, tdir);
+					pe::Vec3 rtB = cross(ct.rB, tdir);
 					float s = A.invMass + B.invMass
 						+ dot(tdir, cross(mat3Mul(A.invInertiaWorld, rtA), ct.rA))
 						+ dot(tdir, cross(mat3Mul(B.invInertiaWorld, rtB), ct.rB));
@@ -608,7 +608,7 @@ namespace rally {
 				ct.tangentMass2 = tangentMass(t2);
 
 				// Relative normal velocity at the contact (for restitution).
-				Vector3 relVel = sub(
+				pe::Vec3 relVel = sub(
 					add(B.linearVelocity, cross(B.angularVelocity, ct.rB)),
 					add(A.linearVelocity, cross(A.angularVelocity, ct.rA)));
 				float vn = dot(relVel, ct.normal);
@@ -636,7 +636,7 @@ namespace rally {
 				// b; for terrain (b = ground) it points downward, so the
 				// support direction on body A is -normal.
 				if (ct.a < dynamicCount || ct.b < dynamicCount) {
-					Vector3 supportOnBody = ct.terrain ? scale(ct.normal, -1.0f) : ct.normal;
+					pe::Vec3 supportOnBody = ct.terrain ? scale(ct.normal, -1.0f) : ct.normal;
 					// Determine which side is the dynamic body.
 					int dynSide = (ct.a < dynamicCount) ? ct.a : ct.b;
 					// If b is the dynamic body, the upward-support normal is
@@ -662,8 +662,8 @@ namespace rally {
 					Collider& B = colliders[ct.b];
 
 					// Friction (applied against the *current* normal impulse).
-					auto solveFriction = [&](Vector3 tdir, float tmass) {
-						Vector3 relVel = sub(
+					auto solveFriction = [&](pe::Vec3 tdir, float tmass) {
+						pe::Vec3 relVel = sub(
 							add(B.linearVelocity, cross(B.angularVelocity, ct.rB)),
 							add(A.linearVelocity, cross(A.angularVelocity, ct.rA)));
 						float vt = dot(relVel, tdir);
@@ -671,7 +671,7 @@ namespace rally {
 						float mu = std::sqrt(A.friction * B.friction);
 						float maxF = mu * ct.normalImpulse;
 						jt = std::max(-maxF, std::min(maxF, jt));
-						Vector3 impulse = scale(tdir, jt);
+						pe::Vec3 impulse = scale(tdir, jt);
 						A.linearVelocity = sub(A.linearVelocity, scale(impulse, A.invMass));
 						A.angularVelocity = sub(A.angularVelocity, mat3Mul(A.invInertiaWorld, cross(ct.rA, impulse)));
 						B.linearVelocity = add(B.linearVelocity, scale(impulse, B.invMass));
@@ -679,7 +679,7 @@ namespace rally {
 					};
 
 					// Normal impulse first.
-					Vector3 relVel = sub(
+					pe::Vec3 relVel = sub(
 						add(B.linearVelocity, cross(B.angularVelocity, ct.rB)),
 						add(A.linearVelocity, cross(A.angularVelocity, ct.rA)));
 					float vn = dot(relVel, ct.normal);
@@ -688,7 +688,7 @@ namespace rally {
 					jn = newImpulse - ct.normalImpulse;
 					ct.normalImpulse = newImpulse;
 
-					Vector3 nImpulse = scale(ct.normal, jn);
+					pe::Vec3 nImpulse = scale(ct.normal, jn);
 					A.linearVelocity = sub(A.linearVelocity, scale(nImpulse, A.invMass));
 					A.angularVelocity = sub(A.angularVelocity, mat3Mul(A.invInertiaWorld, cross(ct.rA, nImpulse)));
 					B.linearVelocity = add(B.linearVelocity, scale(nImpulse, B.invMass));
@@ -706,7 +706,7 @@ namespace rally {
 				if (b.landlocked || b.invMass == 0.0f) continue;
 
 				b.linearVelocity = col.linearVelocity;
-				b.angularVelocity = b.lockRotation ? Vector3{ 0, 0, 0 } : col.angularVelocity;
+				b.angularVelocity = b.lockRotation ? pe::Vec3{ 0, 0, 0 } : col.angularVelocity;
 
 				// Stand-still assist (see the flag's comment in the header):
 				// zeroing horizontal velocity here - after the solve, before
@@ -722,13 +722,13 @@ namespace rally {
 
 				if (!b.lockRotation) {
 					// Quaternion integration: q += 0.5 * w * q * dt.
-					Quaternion wq = { b.angularVelocity.x, b.angularVelocity.y, b.angularVelocity.z, 0.0f };
-					Quaternion dq = QuaternionMultiply(wq, b.orientation);
+					pe::Quat wq(0.0f, b.angularVelocity.x, b.angularVelocity.y, b.angularVelocity.z);
+					pe::Quat dq = wq * b.orientation;
 					b.orientation.x += 0.5f * dq.x * h;
 					b.orientation.y += 0.5f * dq.y * h;
 					b.orientation.z += 0.5f * dq.z * h;
 					b.orientation.w += 0.5f * dq.w * h;
-					b.orientation = QuaternionNormalize(b.orientation);
+					b.orientation = glm::normalize(b.orientation);
 				}
 			}
 

@@ -5,12 +5,13 @@ set "PATH=C:\w64devkit\bin;C:\cmake\bin;%PATH%"
 set "VER=1.3.0"
 set "OUT=dist\2Fast2Rally-v%VER%"
 
-cmake -S . -B build-release -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DRALLY_SHOW_CONSOLE=OFF || exit /b 1
+cmake -S . -B build-release -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DPE_SHOW_CONSOLE=OFF || exit /b 1
 cmake --build build-release -j 8 || exit /b 1
 
 if exist "%OUT%" rmdir /s /q "%OUT%"
 mkdir "%OUT%"
 copy /y build-release\2Fast2Rally.exe "%OUT%\" >nul
+copy /y build-release\SDL3.dll "%OUT%\" >nul
 xcopy /e /i /q /y res "%OUT%\res" >nul
 copy /y README.md "%OUT%\" >nul
 copy /y PLAYTEST.md "%OUT%\" >nul
