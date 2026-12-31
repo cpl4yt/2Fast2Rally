@@ -38,6 +38,7 @@ pe_add_game(2Fast2Rally
         src/core/settings.cpp
         src/core/input.cpp
         src/core/audioSynth.cpp
+        src/core/soundMaker.cpp
         src/core/ui.cpp
         src/core/noise.cpp
         src/game/carSpec.cpp

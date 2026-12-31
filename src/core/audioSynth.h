@@ -24,6 +24,14 @@ namespace rally::synth {
 		float rain = 0.0f;        // 0..1
 		float engineVolume = 1.0f;
 		float effectsVolume = 1.0f;
+		float wet = 0.0f;         // 0..1 water on the road
+		float bridge = 0.0f;      // 0..1 wheels on planks
+		float steam = 0.0f;       // 0..1 overheating
+		float drag = 0.0f;        // 0..1 a wheel-less corner on the ground
+		float brakeSqueal = 0.0f; // 0..1
+		int ambience = 0;         // 0 none, 1 forest, 2 night, 3 mountain, 4 snow
+		float ambienceGain = 0.0f;
+		float crowd = 0.0f;       // already scaled by the effects volume
 		bool engineOn = true;
 		bool interior = false;    // muffle when in-car
 	};

@@ -1,6 +1,7 @@
 #include "core/audioSynth.h"
 #include "core/audio.h"
 #include "core/engineSynth.h"
+#include "core/soundMaker.h"
 #include "core/log.h"
 #include <array>
 #include <atomic>
@@ -37,7 +38,7 @@ namespace rally::synth {
 			std::map<std::string, std::vector<Clip>> shots;     // one-shot groups with variants
 		};
 		std::mutex bankMtx;
-		std::shared_ptr<const Bank> engineBank, fxBank;
+		std::shared_ptr<const Bank> engineBank, fxBank, madeBank;   // madeBank: built in code, used where there is no recording
 		std::atomic<int> bankGen{ 0 };
 		struct ShotReq { std::string group; float gain; };
 		std::mutex shotMtx;
@@ -127,6 +128,17 @@ namespace rally::synth {
 			return bank;
 		}
 
+		std::shared_ptr<Bank> makeBank() {
+			auto bank = std::make_shared<Bank>();
+			for (MadeSound& m : makeSounds())
+				for (auto& take : m.takes) {
+					Clip c{ std::move(take), 0 };
+					if (m.loop) { makeLoopable(c); float r = rms(c); if (r > 1e-4f) scaleClip(c, 0.2f / r); bank->loops[m.name] = std::move(c); }
+					else { normalizePeak(c, 0.9f); bank->shots[m.name].push_back(std::move(c)); }
+				}
+			return bank;
+		}
+
 		void logBank(const char* what, const std::string& dir, const Bank& b) {
 			int shots = 0;
 			for (auto& kv : b.shots) shots += (int)kv.second.size();
@@ -157,12 +169,9 @@ namespace rally::synth {
 
 		CarAudioParams cur;          // smoothed copy used per-sample
 		EngineSynth engine;
-		Svf gravelFilter, skidFilter, snowFilter, windFilter, rainFilter, impactFilter, interiorFilter, clunkFilter, blowFilter;
+		Svf interiorFilter, blowFilter;
 		int backfireLeft = 0; float backfireGap = 0;
-		float impactEnv = 0;
-		float clunkEnv = 0;
 		float blowEnv = 0;
-		float gravelClickEnv = 0;
 		float dcBlock = 0, dcPrev = 0;
 
 		void smoothParams() {
@@ -183,6 +192,14 @@ namespace rally::synth {
 			s(cur.snow, target.snow, 0.3f);
 			s(cur.grass, target.grass, 0.3f);
 			s(cur.rain, target.rain, 0.1f);
+			s(cur.wet, target.wet, 0.1f);
+			s(cur.bridge, target.bridge, 0.5f);
+			s(cur.steam, target.steam, 0.1f);
+			s(cur.drag, target.drag, 0.3f);
+			s(cur.brakeSqueal, target.brakeSqueal, 0.2f);
+			s(cur.ambienceGain, target.ambienceGain, 0.03f);
+			s(cur.crowd, target.crowd, 0.05f);
+			cur.ambience = target.ambience;
 			cur.idleRpm = target.idleRpm;
 			cur.redline = target.redline;
 			cur.cylinders = target.cylinders;
@@ -193,8 +210,9 @@ namespace rally::synth {
 		}
 
 		// --- Recording playback (audio thread only) ---
-		enum LoopId { LGravel, LTarmac, LSkid, LSnow, LGrass, LWind, LRain, LTurbo, LCount };
-		const char* const kLoopNames[LCount] = { "gravel", "tarmac", "skid", "snow", "grass", "wind", "rain", "turbo" };
+		enum LoopId { LGravel, LTarmac, LSkid, LSnow, LGrass, LWind, LRain, LSpray, LBridge, LSteam, LDrag, LBrake, LCrowd, LAmbience, LTurbo, LCount };
+		const char* const kLoopNames[LCount] = { "gravel", "tarmac", "skid", "snow", "grass", "wind", "rain", "spray", "bridge", "steam", "drag", "brake_squeal", "crowd", "", "turbo" };
+		const char* const kAmbience[5] = { "", "amb_forest", "amb_night", "amb_mountain", "amb_snow" };
 		struct Play { const Clip* c = nullptr; double pos = 0; float pitch = 1, gain = 1; };
 		std::array<Play, 16> plays;
 		std::array<double, 16> posOn{}, posOff{};
@@ -238,8 +256,8 @@ namespace rally::synth {
 			return v;
 		}
 
-		const std::vector<Clip>* findShots(const Bank* eng, const Bank* fx, const std::string& g) {
-			for (const Bank* b : { eng, fx }) {
+		const std::vector<Clip>* findShots(const Bank* eng, const Bank* fx, const Bank* made, const std::string& g) {
+			for (const Bank* b : { eng, fx, made }) {
 				if (!b) continue;
 				auto it = b->shots.find(g);
 				if (it != b->shots.end() && !it->second.empty()) return &it->second;
@@ -268,10 +286,10 @@ namespace rally::synth {
 			smoothParams();
 
 			// Snapshot the recordings for this buffer; a reload resets playback.
-			std::shared_ptr<const Bank> eng, fxb;
+			std::shared_ptr<const Bank> eng, fxb, made;
 			{
 				std::lock_guard<std::mutex> lock(bankMtx);
-				eng = engineBank; fxb = fxBank;
+				eng = engineBank; fxb = fxBank; made = madeBank;
 			}
 			int gen = bankGen.load();
 			if (gen != seenGen) {
@@ -281,6 +299,7 @@ namespace rally::synth {
 			}
 			const Bank* E = eng.get();
 			const Bank* F = fxb.get();
+			const Bank* D = made.get();
 			const float fx = cur.effectsVolume;
 			auto isEngineGroup = [](const std::string& g) { return g == "backfire" || g == "blowoff" || g == "starter" || g == "stall"; };
 			{
@@ -288,27 +307,25 @@ namespace rally::synth {
 				shotWork.swap(shotQueue);
 			}
 			for (const ShotReq& r : shotWork)
-				if (auto* v = findShots(E, F, r.group)) startShot(*v, r.gain * (isEngineGroup(r.group) ? cur.engineVolume : fx));
+				if (auto* v = findShots(E, F, D, r.group)) startShot(*v, r.gain * (isEngineGroup(r.group) ? cur.engineVolume : fx));
 			shotWork.clear();
 
-			const std::vector<Clip>* bfShots = findShots(E, F, "backfire");
+			const std::vector<Clip>* bfShots = findShots(E, F, D, "backfire");
 			if (int n = backfirePending.exchange(0)) { backfireLeft += n; }
 			if (shiftPending.exchange(0)) {
-				if (auto* v = findShots(E, F, "shift")) startShot(*v, 0.8f * fx);
-				else clunkEnv = 1.0f;
+				if (auto* v = findShots(E, F, D, "shift")) startShot(*v, 0.6f * fx);
 			}
 			if (blowOffPending.exchange(0)) {
-				if (auto* v = findShots(E, F, "blowoff")) startShot(*v, 0.7f * cur.engineVolume);
+				if (auto* v = findShots(E, F, D, "blowoff")) startShot(*v, 0.7f * cur.engineVolume);
 				else blowEnv = 1.0f;
 			}
 			float imp = impactPending.exchange(0.0f);
 			if (imp > 0.0f) {
 				const char* first = imp > 0.45f ? "impact_heavy" : "impact_light";
 				const char* second = imp > 0.45f ? "impact_light" : "impact_heavy";
-				const std::vector<Clip>* v = findShots(E, F, first);
-				if (!v) v = findShots(E, F, second);
+				const std::vector<Clip>* v = findShots(E, F, D, first);
+				if (!v) v = findShots(E, F, D, second);
 				if (v) startShot(*v, (0.35f + 0.65f * imp) * fx);
-				else impactEnv = std::max(impactEnv, imp);
 			}
 
 			const float dt = 1.0f / kRate;
@@ -333,9 +350,10 @@ namespace rally::synth {
 			const Clip* loops[LCount];
 			for (int k = 0; k < LCount; ++k) {
 				loops[k] = nullptr;
-				for (const Bank* b : { E, F }) {
+				const char* name = k == LAmbience ? kAmbience[std::clamp(cur.ambience, 0, 4)] : kLoopNames[k];
+				for (const Bank* b : { E, F, D }) {
 					if (!b || loops[k]) continue;
-					auto it = b->loops.find(kLoopNames[k]);
+					auto it = b->loops.find(name);
 					if (it != b->loops.end()) loops[k] = &it->second;
 				}
 			}
@@ -347,11 +365,19 @@ namespace rally::synth {
 				cur.grass * (0.15f + speedNorm) * 0.8f * fx,
 				speedNorm * speedNorm * 0.7f * fx,
 				cur.rain * 0.5f * fx,
+				cur.wet * speedNorm * 0.6f * fx,
+				cur.bridge * std::min(1.0f, speed / 14.0f) * 0.9f * fx,
+				cur.steam * 0.35f * fx,
+				cur.drag * std::min(1.0f, speed / 12.0f) * 0.8f * fx,
+				cur.brakeSqueal * 0.10f * fx,
+				cur.crowd,
+				cur.ambienceGain,
 				cur.boost * cur.boost * 0.35f * cur.engineVolume * engineFade,
 			};
 			float loopPitch[LCount] = {
 				0.8f + 0.45f * speedNorm, 0.8f + 0.5f * speedNorm, 0.95f + 0.1f * cur.tarmacSkid,
 				0.85f + 0.3f * speedNorm, 0.85f + 0.3f * speedNorm, 0.7f + 0.6f * speedNorm, 1.0f,
+				0.8f + 0.4f * speedNorm, 0.6f + 0.9f * speedNorm, 1.0f, 0.7f + 0.7f * speedNorm, 0.92f + 0.012f * speed, 1.0f, 1.0f,
 				0.7f + 0.6f * cur.boost,
 			};
 
@@ -390,51 +416,11 @@ namespace rally::synth {
 					blowEnv *= 0.99985f;
 				}
 
-				// --- Shift clunk ---
-				if (clunkEnv > 0.001f) {
-					clunkFilter.run(whiteNoise(), 180.0f, 0.3f);
-					sample += clunkFilter.lp * clunkEnv * 1.2f * fx;
-					clunkEnv *= 0.9992f;
-				}
-
-				// --- Surfaces (recorded loops where available) ---
-				for (int k = LGravel; k <= LRain; ++k)
+				// --- Surfaces, weather, ambience ---
+				for (int k = LGravel; k < LTurbo; ++k)
 					if (loops[k] && loopGain[k] > 0.0005f) sample += tap(*loops[k], loopPos[k], loopPitch[k]) * loopGain[k];
-				if (!loops[LGravel] && cur.gravel > 0.01f) {
-					// Sparse stone clicks over a rumble bed.
-					if (whiteNoise() > 1.0f - 0.004f * cur.gravel * (0.3f + speedNorm * 2.0f)) gravelClickEnv = 0.7f + 0.3f * whiteNoise();
-					gravelFilter.run(whiteNoise(), 1600.0f, 0.6f);
-					sample += (gravelFilter.bp * 0.35f + whiteNoise() * gravelClickEnv * 0.5f) * cur.gravel * (0.2f + speedNorm) * fx;
-					gravelClickEnv *= 0.97f;
-				}
-				if (!loops[LSkid] && cur.tarmacSkid > 0.01f) {
-					skidFilter.run(whiteNoise(), 950.0f + 150.0f * std::sin(kTau * 3.0f * i * dt), 0.08f);
-					sample += skidFilter.bp * 0.22f * cur.tarmacSkid * fx;
-				}
-				float softSurf = (loops[LSnow] ? 0.0f : cur.snow) + (loops[LGrass] ? 0.0f : cur.grass * 0.6f);
-				if (softSurf > 0.01f) {
-					snowFilter.run(whiteNoise(), 500.0f, 0.5f);
-					sample += snowFilter.lp * softSurf * 0.5f * (0.2f + speedNorm) * fx;
-				}
 
-				// --- Wind & rain ---
-				if (!loops[LWind]) {
-					windFilter.run(whiteNoise(), 300.0f + speed * 15.0f, 0.6f);
-					sample += windFilter.lp * speedNorm * speedNorm * 0.35f * fx;
-				}
-				if (!loops[LRain] && cur.rain > 0.01f) {
-					rainFilter.run(whiteNoise(), 5000.0f, 0.9f);
-					sample += rainFilter.hp * cur.rain * 0.12f * fx;
-				}
-
-				// --- Impacts ---
-				if (impactEnv > 0.001f) {
-					impactFilter.run(whiteNoise(), 300.0f + 1500.0f * impactEnv, 0.4f);
-					sample += impactFilter.lp * impactEnv * 2.2f * fx;
-					impactEnv *= 0.99965f;
-				}
-
-				// --- Recorded one-shots ---
+				// --- One-shots ---
 				for (Play& p : plays) {
 					if (!p.c) continue;
 					size_t n = p.c->s.size();
@@ -527,9 +513,11 @@ namespace rally::synth {
 	void loadEffects(const std::string& dir) {
 		std::shared_ptr<const Bank> b = loadBank(dir, false);
 		logBank("effects", dir, *b);
+		std::shared_ptr<const Bank> made = makeBank();
 		{
 			std::lock_guard<std::mutex> lock(bankMtx);
 			fxBank = b;
+			madeBank = made;
 		}
 		++bankGen;
 	}
@@ -540,7 +528,7 @@ namespace rally::synth {
 			std::lock_guard<std::mutex> lock(bankMtx);
 			eng = engineBank; fxb = fxBank;
 		}
-		return findShots(eng.get(), fxb.get(), group) != nullptr;
+		return findShots(eng.get(), fxb.get(), nullptr, group) != nullptr;
 	}
 
 	void startCapture() {
