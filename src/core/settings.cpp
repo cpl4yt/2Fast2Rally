@@ -2,6 +2,8 @@
 #include "core/log.h"
 #include <pe/input/raylibCodes.h>
 #include <nlohmann/json.hpp>
+#include <algorithm>
+#include <cmath>
 #include <fstream>
 
 namespace rally {
@@ -33,11 +35,42 @@ namespace rally {
 		case Action::GearReverse: return "Reverse gear";
 		case Action::GearNeutral: return "Neutral";
 		case Action::Ignition: return "Ignition / start engine";
+		case Action::Nitro: return "Nitro (Arcade)";
 		default: return "?";
 		}
 	}
 
-	Settings::Settings() { resetControls(); }
+	Settings::Settings() {
+		applyPreset(1);
+		resetControls();
+	}
+
+	namespace {
+		struct Preset { float renderScale; int antiAliasing; float drawDistance; int trees, crowd, particles; bool ambientLife, lightingEffects; };
+		constexpr Preset kPresetValues[Settings::kPresets] = {
+			{ 0.7f, 0, 250.0f, 0, 1, 1, false, false },
+			{ 1.0f, 1, 400.0f, 1, 2, 2, true, false },
+			{ 1.0f, 2, 600.0f, 2, 2, 2, true, true },
+			{ 1.0f, 2, 900.0f, 3, 2, 2, true, true },
+		};
+	}
+
+	void Settings::applyPreset(int i) {
+		const Preset& p = kPresetValues[std::clamp(i, 0, kPresets - 1)];
+		renderScale = p.renderScale; antiAliasing = p.antiAliasing; drawDistance = p.drawDistance;
+		treeDetail = p.trees; crowdDetail = p.crowd; particleQuality = p.particles; ambientLife = p.ambientLife;
+		lightingEffects = p.lightingEffects;
+	}
+
+	int Settings::preset() const {
+		for (int i = 0; i < kPresets; ++i) {
+			const Preset& p = kPresetValues[i];
+			if (std::fabs(renderScale - p.renderScale) < 0.005f && antiAliasing == p.antiAliasing && std::fabs(drawDistance - p.drawDistance) < 0.5f
+				&& treeDetail == p.trees && crowdDetail == p.crowd && particleQuality == p.particles && ambientLife == p.ambientLife
+				&& lightingEffects == p.lightingEffects) return i;
+		}
+		return kPresets;
+	}
 
 	void Settings::resetControls() {
 		auto set = [&](Action a, pe::Key k, pe::Key alt = pe::Key::None, pe::PadButton p = pe::PadButton::None) {
@@ -63,6 +96,8 @@ namespace rally {
 		set(Action::GearReverse, pe::Key::Num0);
 		set(Action::GearNeutral, pe::Key::N);
 		set(Action::Ignition, pe::Key::I);
+		// Shared with the clutch key and the navigator's button: arcade mode has neither.
+		set(Action::Nitro, pe::Key::LeftShift, pe::Key::RightCtrl, pe::PadButton::South);
 		steerAxis = { (int)pe::PadAxis::LeftX, -1, false, 0 };
 		throttleAxis = { (int)pe::PadAxis::RightTrigger, -1, false, 1 };
 		brakeAxis = { (int)pe::PadAxis::LeftTrigger, -1, false, 1 };
@@ -105,7 +140,16 @@ namespace rally {
 			drawDistance = j.value("drawDistance", drawDistance);
 			particleQuality = j.value("particleQuality", particleQuality);
 			showFps = j.value("showFps", showFps);
-			if (j.contains("msaa")) msaa = j["msaa"].is_boolean() ? j["msaa"].get<bool>() : (j["msaa"].is_number() && j["msaa"].get<int>() != 0);
+			damage = std::clamp(j.value("damage", damage), 0, 2);
+			// Versions up to 1.3 only had MSAA, on or off.
+			if (j.contains("msaa")) antiAliasing = (j["msaa"].is_boolean() ? j["msaa"].get<bool>() : (j["msaa"].is_number() && j["msaa"].get<int>() != 0)) ? 2 : 0;
+			antiAliasing = std::clamp(j.value("antiAliasing", antiAliasing), 0, 2);
+			renderScale = std::clamp(j.value("renderScale", renderScale), 0.5f, 1.0f);
+			fpsLimit = std::max(0, j.value("fpsLimit", fpsLimit));
+			treeDetail = std::clamp(j.value("treeDetail", treeDetail), 0, 3);
+			crowdDetail = std::clamp(j.value("crowdDetail", crowdDetail), 0, 2);
+			ambientLife = j.value("ambientLife", ambientLife);
+			lightingEffects = j.value("lightingEffects", lightingEffects);
 			masterVolume = j.value("masterVolume", masterVolume);
 			engineVolume = j.value("engineVolume", engineVolume);
 			effectsVolume = j.value("effectsVolume", effectsVolume);
@@ -121,6 +165,10 @@ namespace rally {
 			playerName = j.value("playerName", playerName);
 			lastJoinAddress = j.value("lastJoinAddress", lastJoinAddress);
 			port = j.value("port", port);
+			hostOnline = j.value("hostOnline", hostOnline);
+			listOnline = j.value("listOnline", listOnline);
+			relayAddress = j.value("relayAddress", relayAddress);
+			listUrl = j.value("listUrl", listUrl);
 			aiCodriverVoice = j.value("aiCodriverVoice", aiCodriverVoice);
 			gamepadIndex = j.value("gamepadIndex", gamepadIndex);
 			steerDeadzone = j.value("steerDeadzone", steerDeadzone);
@@ -149,12 +197,17 @@ namespace rally {
 		j["windowW"] = windowW; j["windowH"] = windowH;
 		j["fov"] = fov; j["drawDistance"] = drawDistance;
 		j["seatHeight"] = seatHeight; j["seatForward"] = seatForward; j["headMovement"] = headMovement;
-		j["particleQuality"] = particleQuality; j["showFps"] = showFps; j["msaa"] = msaa;
+		j["particleQuality"] = particleQuality; j["showFps"] = showFps; j["msaa"] = antiAliasing == 2;
+		j["antiAliasing"] = antiAliasing; j["renderScale"] = renderScale; j["fpsLimit"] = fpsLimit;
+		j["treeDetail"] = treeDetail; j["crowdDetail"] = crowdDetail; j["ambientLife"] = ambientLife;
+		j["lightingEffects"] = lightingEffects;
+		j["damage"] = damage;
 		j["masterVolume"] = masterVolume; j["engineVolume"] = engineVolume;
 		j["effectsVolume"] = effectsVolume; j["voiceVolume"] = voiceVolume; j["musicVolume"] = musicVolume;
 		j["useMph"] = useMph; j["manualGearbox"] = manualGearbox; j["abs"] = abs; j["tcs"] = tcs; j["antiFlip"] = antiFlip;
 		j["defaultCamera"] = defaultCamera; j["playerName"] = playerName;
 		j["lastJoinAddress"] = lastJoinAddress; j["port"] = port; j["aiCodriverVoice"] = aiCodriverVoice;
+		j["hostOnline"] = hostOnline; j["listOnline"] = listOnline; j["relayAddress"] = relayAddress; j["listUrl"] = listUrl;
 		j["gamepadIndex"] = gamepadIndex; j["steerDeadzone"] = steerDeadzone;
 		j["steerLinearity"] = steerLinearity; j["keyboardSteerSpeed"] = keyboardSteerSpeed;
 		j["ffbStrength"] = ffbStrength; j["wheelRotation"] = wheelRotation; j["ffbInvert"] = ffbInvert; j["rumble"] = rumble;

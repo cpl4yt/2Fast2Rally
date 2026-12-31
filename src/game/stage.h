@@ -65,8 +65,9 @@ namespace rally {
 	};
 
 	enum class PropKind : uint8_t {
-		Pine, Pine2, Birch, Birch2, Oak, Oak2, DeadTree, Rock1, Rock2, Rock3, Rock4, Stump, Log,
-		GrassTall, Post, Spectator, Count
+		Pine, Pine2, Birch, Birch2, Oak, Oak2, DeadTree, Rock1, Rock2, Rock3, Rock4, Stump, Log, Bush,
+		Post, Spectator, Marshal,
+		Flag, FlagFinish, Tent, Billboard, BarrierRed, BarrierWhite, Count
 	};
 
 	struct Prop {
@@ -126,6 +127,8 @@ namespace rally {
 		float project(pe::Vec3 p, int& hint, float* lateral = nullptr) const;
 		float halfWidth() const { return def.width * 0.5f; }
 
+		// The kind of the closest solid prop within `reach` of p, if any.
+		bool nearestProp(pe::Vec3 p, float reach, PropKind& kind) const;
 		void nearbyStatics(pe::Vec3 p, float radius, std::vector<PhysicsEngine::StaticBox>& out) const;
 
 		StageDef def;

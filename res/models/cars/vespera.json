@@ -1,5 +1,28 @@
 {
-  "length": 4.981, "width": 1.898, "height": 1.435,
-  "wheelRadius": 0.369, "wheelWidth": 0.303, "trackHalf": 0.780, "frontAxleZ": 1.188, "rearAxleZ": -1.526,
-  "belt": 0.960, "roofY": 1.435, "cabFront": 0.910, "cabBack": -1.490, "roofFront": 0.310, "roofBack": -1.290
+  "length": 4.12,
+  "width": 1.787,
+  "height": 1.366,
+  "wheelRadius": 0.3,
+  "wheelWidth": 0.21,
+  "trackHalf": 0.78,
+  "frontAxleZ": 1.27,
+  "rearAxleZ": -1.27,
+  "belt": 0.934,
+  "roofY": 1.475,
+  "cabFront": 0.952,
+  "cabBack": -1.572,
+  "roofFront": 0.231,
+  "roofBack": -0.955,
+  "headlight": [
+    0.597,
+    0.543,
+    1.871
+  ],
+  "taillight": [
+    0.604,
+    0.925,
+    -1.845
+  ],
+  "number": true,
+  "source": "rally_hatchback_pitoco"
 }

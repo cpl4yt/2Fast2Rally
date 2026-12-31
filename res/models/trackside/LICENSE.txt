@@ -1,0 +1,4 @@
+"Racing Kit" by Kenney (www.kenney.nl)
+https://opengameart.org/content/racing-kit
+CC0 1.0 (public domain): https://creativecommons.org/publicdomain/zero/1.0/
+Prepared for the game by tools/importmodels.js.

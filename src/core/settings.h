@@ -10,6 +10,7 @@ namespace rally {
 		ShiftUp, ShiftDown, Reset, Camera, Pause,
 		CallNote, NavView, LookBack, Debug,
 		Clutch, Gear1, Gear2, Gear3, Gear4, Gear5, Gear6, GearReverse, GearNeutral, Ignition,
+		Nitro,   // arcade mode. New actions go last: the settings file goes by position
 		Count
 	};
 	const char* actionName(Action a);
@@ -35,7 +36,18 @@ namespace rally {
 		float drawDistance = 450.0f;
 		int particleQuality = 2;  // 0 off, 1 low, 2 high
 		bool showFps = false;
-		bool msaa = true;         // 4x MSAA
+		int damage = 2;           // 0 off, 1 looks only, 2 looks and handling
+		int antiAliasing = 1;     // 0 off, 1 FXAA, 2 4x MSAA (from the next start)
+		float renderScale = 1.0f; // of the 3D scene, 0.5..1; menus and HUD stay sharp
+		int fpsLimit = 0;         // 0: none (240 without V-Sync)
+		int treeDetail = 1;       // 0..3, how far trees are whole and sway
+		int crowdDetail = 2;      // 0 nobody, 1 only close by, 2 all
+		bool ambientLife = true;  // birds, drifting leaves, fireflies
+		bool lightingEffects = false; // HDR highlights and bloom; costs frame rate
+		// The options that trade looks for speed, all at once.
+		static constexpr int kPresets = 4;   // Low, Medium, High, Ultra
+		void applyPreset(int preset);
+		int preset() const;                  // which one this is; kPresets: none of them
 
 		// --- Audio (0..1) ---
 		float masterVolume = 0.8f;
@@ -55,6 +67,10 @@ namespace rally {
 		std::string playerName = "Player";
 		std::string lastJoinAddress = "127.0.0.1";
 		int port = 27420;
+		bool hostOnline = true;       // host through a relay: a room code, no port forwarding
+		bool listOnline = true;       // ... and show the room in the online list
+		std::string relayAddress;     // "host[:port]" instead of the relay the list names (settings file only)
+		std::string listUrl;          // another server list (settings file only)
 		bool aiCodriverVoice = true;  // navigator: voice plays when notes are called
 
 		// --- Controls ---

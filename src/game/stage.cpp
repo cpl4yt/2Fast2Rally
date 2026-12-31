@@ -1,6 +1,7 @@
 #include "game/stage.h"
 #include "core/app.h"
 #include "game/meshBuilder.h"
+#include "game/surfaces.h"
 #include "core/log.h"
 #include <nlohmann/json.hpp>
 #include <fstream>
@@ -511,6 +512,23 @@ namespace rally {
 		return std::clamp(s.s + along, 0.0f, length());
 	}
 
+	bool Stage::nearestProp(pe::Vec3 p, float reach, PropKind& kind) const {
+		float best = reach;
+		const int cx = (int)std::floor(p.x / 20.0f), cz = (int)std::floor(p.z / 20.0f);
+		for (int dz = -1; dz <= 1; ++dz)
+			for (int dx = -1; dx <= 1; ++dx) {
+				auto it = propGrid.find(gridKey(cx + dx, cz + dz));
+				if (it == propGrid.end()) continue;
+				for (int i : it->second) {
+					const Prop& pr = props[i];
+					const PropCollision& pc = propCollision(pr.kind);
+					const float gap = std::hypot(pr.pos.x - p.x, pr.pos.z - p.z) - std::max(pc.halfX, pc.halfZ) * pr.scale;
+					if (gap < best) { best = gap; kind = pr.kind; }
+				}
+			}
+		return best < reach;
+	}
+
 	void Stage::nearbyStatics(pe::Vec3 p, float radius, std::vector<PhysicsEngine::StaticBox>& out) const {
 		out.clear();
 		int cx = (int)std::floor(p.x / 20.0f), cz = (int)std::floor(p.z / 20.0f);
@@ -548,6 +566,7 @@ namespace rally {
 			gPropCollision[(int)PropKind::Stump] = { 0.32f, 0.32f, 0.6f };
 			gPropCollision[(int)PropKind::Log] = { 0.4f, 0.4f, 0.5f };
 			gPropCollision[(int)PropKind::Post] = { 0.07f, 0.07f, 1.2f };
+			for (PropKind k : { PropKind::BarrierRed, PropKind::BarrierWhite }) gPropCollision[(int)k] = { 0.9f, 0.9f, 1.0f };
 		}
 	}
 
@@ -613,18 +632,18 @@ namespace rally {
 			PropKind k = (PropKind)((int)PropKind::Rock1 + rng.irange(0, 3));
 			add(k, x, z, rng.range(0.6f, 1.6f), env == "snow" ? pe::Color{ 230, 235, 245, 255 } : pe::Color{}, d < hw + 10.0f);
 		}
-		// Grass tufts along the verges.
+		// Bushes along the verge: one for every third roll. The dice are thrown for all,
+		// so everything after this, the pace notes' hazards included, stays put.
 		if (env != "snow") {
-			int nGrass = (int)(L * 0.5f);
-			for (int i = 0; i < nGrass; ++i) {
-				float s = rng.range(0, L);
-				const RoadSample rs = sampleAt(s);
+			for (int i = 0, n = (int)(L * 0.5f); i < n; ++i) {
+				const RoadSample rs = sampleAt(rng.range(0, L));
 				if (rs.bridge) continue;
-				float side = rng.uniform() < 0.5f ? -1.0f : 1.0f;
-				float d = hw + rng.range(1.2f, 6.0f);
-				float x = rs.pos.x + rs.right.x * side * d, z = rs.pos.z + rs.right.y * side * d;
+				const float side = rng.uniform() < 0.5f ? -1.0f : 1.0f, d = hw + rng.range(1.2f, 6.0f);
+				const float x = rs.pos.x + rs.right.x * side * d, z = rs.pos.z + rs.right.y * side * d;
 				if (!clearOfRoad(x, z, hw + 1.0f)) continue;
-				add(PropKind::GrassTall, x, z, rng.range(0.7f, 1.3f), pe::Color{}, false);
+				const float size = rng.range(0.7f, 1.3f);
+				if (i % 3 == 0 && clearOfRoad(x, z, hw + 2.4f)) add(PropKind::Bush, x, z, size, pe::Color{}, false);
+				else rng.next();
 			}
 		}
 		// Marker posts.
@@ -682,6 +701,44 @@ namespace rally {
 				}
 			}
 			std::sort(spectatorS.begin(), spectatorS.end());
+		}
+
+		// Trackside furniture. Its own dice, so what is above stays where it always was.
+		{
+			Rng dice(def.seed * 104729u + 7u);
+			// Beside the road at s, `d` metres out, facing along it (turned by `turn`).
+			auto beside = [&](PropKind kind, float s, float side, float d, float turn, float scale, bool collides, float room) {
+				const RoadSample q = sampleAt(std::clamp(s, 0.0f, L));
+				const float x = q.pos.x + q.right.x * side * d, z = q.pos.z + q.right.y * side * d;
+				if (q.bridge || !clearOfRoad(x, z, std::min(d, hw + 6.0f) - 0.5f)) return;
+				// Trees make way.
+				std::erase_if(props, [&](const Prop& p) {
+					return p.kind <= PropKind::Bush && std::hypot(p.pos.x - x, p.pos.z - z) < room;
+				});
+				float y = heightAt(x, z);
+				for (float dx : { -0.4f, 0.4f }) for (float dz : { -0.4f, 0.4f }) y = std::min(y, heightAt(x + dx * room, z + dz * room));
+				props.push_back({ kind, { x, y - 0.05f, z }, std::atan2(q.dir.x, q.dir.y) + turn, scale, pe::Color{}, collides });
+			};
+			const float quarter = maths::kPi * 0.5f, finish = std::max(100.0f, L - 170.0f);
+			// A line of barriers in front of each crowd, and a marshal at either end.
+			for (float s : spectatorS) {
+				const float side = sampleAt(s).curvature > 0 ? 1.0f : -1.0f;
+				int n = 0;
+				for (float k = -13.0f; k <= 13.0f; k += 2.1f) beside(n++ % 2 ? PropKind::BarrierWhite : PropKind::BarrierRed, s + k, side, hw + 7.4f, quarter, 1.0f, true, 1.6f);
+				for (float k : { -16.5f, 16.5f }) beside(PropKind::Marshal, s + k, side, hw + 6.5f, -side * quarter, 1.0f, false, 1.5f);
+			}
+			// The start and the finish.
+			for (float side : { -1.0f, 1.0f }) {
+				for (float k : { 12.0f, 20.0f, 32.0f }) beside(PropKind::Flag, 25.0f + k - 20.0f, side, hw + 3.2f, 0, 1.0f, false, 1.5f);
+				for (float k : { -8.0f, 6.0f, 14.0f }) beside(PropKind::FlagFinish, finish + k, side, hw + 3.2f, 0, 1.0f, false, 1.5f);
+				beside(PropKind::Marshal, 22.0f, side, hw + 2.6f, -side * quarter, 1.0f, false, 1.5f);
+				beside(PropKind::Marshal, finish + 4.0f, side, hw + 2.8f, -side * quarter, 1.0f, false, 1.5f);
+			}
+			for (float k : { 8.0f, 14.5f }) beside(PropKind::Tent, k, 1.0f, hw + 9.0f, 0, 1.0f, false, 6.5f);
+			beside(PropKind::Tent, finish + 18.0f, -1.0f, hw + 9.0f, 0, 1.0f, false, 6.5f);
+			// Boards facing the cars, here and there.
+			for (float s = 180.0f; s < finish - 60.0f; s += 650.0f)
+				beside(PropKind::Billboard, s + dice.range(0, 300.0f), dice.uniform() < 0.5f ? -1.0f : 1.0f, hw + 9.0f, maths::kPi, 1.0f, false, 5.0f);
 		}
 
 		// Collision grid.
@@ -841,11 +898,11 @@ namespace rally {
 			if (a.surface == Surface::Tarmac && b.surface == Surface::Tarmac) {
 				pe::Color mc = { 235, 235, 225, 255 };
 				if (std::fmod(a.s, 9.0f) < 4.5f) {
-					quadUp(marks, edge(a, -0.08f, 0.055f), edge(a, 0.08f, 0.055f), edge(b, 0.08f, 0.055f), edge(b, -0.08f, 0.055f), {}, {}, {}, {}, mc);
+					quadUp(marks, edge(a, -0.08f, 0.055f), edge(a, 0.08f, 0.055f), edge(b, 0.08f, 0.055f), edge(b, -0.08f, 0.055f), { 0, a.s }, { 0.16f, a.s }, { 0.16f, b.s }, { 0, b.s }, mc);
 				}
 				for (float side : { -1.0f, 1.0f }) {
 					float o = side * (hw - 0.35f);
-					quadUp(marks, edge(a, o - 0.07f, crownL + 0.065f), edge(a, o + 0.07f, crownL + 0.065f), edge(b, o + 0.07f, crownL + 0.065f), edge(b, o - 0.07f, crownL + 0.065f), {}, {}, {}, {}, mc);
+					quadUp(marks, edge(a, o - 0.07f, crownL + 0.065f), edge(a, o + 0.07f, crownL + 0.065f), edge(b, o + 0.07f, crownL + 0.065f), edge(b, o - 0.07f, crownL + 0.065f), { 0.5f, a.s }, { 0.64f, a.s }, { 0.64f, b.s }, { 0.5f, b.s }, mc);
 				}
 			}
 
@@ -856,7 +913,8 @@ namespace rally {
 				pe::Color rail = concrete ? pe::Color{ 190, 190, 190, 255 } : pe::Color{ 95, 65, 40, 255 };
 				pe::Vec3 mid = glm::mix(a.pos, b.pos, 0.5f);
 				float yaw = std::atan2(a.dir.x, a.dir.y);
-				bridge.box({ mid.x, mid.y - 0.25f, mid.z }, { hw + 0.5f, 0.25f, rs * 0.5f + 0.05f }, deck, yaw);
+				// Its top stays under the road, whose edges are 3 cm below the middle.
+				bridge.box({ mid.x, mid.y - 0.33f, mid.z }, { hw + 0.5f, 0.25f, rs * 0.5f + 0.05f }, deck, yaw);
 				for (float side : { -1.0f, 1.0f }) {
 					pe::Vec3 rp = edge(a, side * (hw + 0.35f), 0);
 					bridge.box({ rp.x, rp.y + 0.5f, rp.z }, { 0.07f, 0.5f, 0.07f }, rail, yaw);
@@ -881,17 +939,19 @@ namespace rally {
 			float yaw = std::atan2(a.dir.x, a.dir.y);
 			pe::Mat4 m = maths::move({ c.x, y, c.z }) * maths::turnY(yaw + maths::kPi * 0.5f);
 			pe::Vec3 q[4] = { {-len, 0, -30}, {len, 0, -30}, {len, 0, 30}, {-len, 0, 30} };
+			const float tu = len / 3.5f, tv = 30 / 3.5f;   // water.png covers 7 m
 			for (auto& v : q) v = maths::at(m, v);
-			water.vertex(q[0], { 0, 1, 0 }, { 0, 0 }, { 60, 110, 140, 200 });
-			water.vertex(q[3], { 0, 1, 0 }, { 0, 1 }, { 60, 110, 140, 200 });
-			water.vertex(q[2], { 0, 1, 0 }, { 1, 1 }, { 60, 110, 140, 200 });
-			water.vertex(q[0], { 0, 1, 0 }, { 0, 0 }, { 60, 110, 140, 200 });
-			water.vertex(q[2], { 0, 1, 0 }, { 1, 1 }, { 60, 110, 140, 200 });
-			water.vertex(q[1], { 0, 1, 0 }, { 1, 0 }, { 60, 110, 140, 200 });
+			water.vertex(q[0], { 0, 1, 0 }, { 0, 0 }, { 80, 140, 172, 210 });
+			water.vertex(q[3], { 0, 1, 0 }, { 0, tv }, { 80, 140, 172, 210 });
+			water.vertex(q[2], { 0, 1, 0 }, { tu, tv }, { 80, 140, 172, 210 });
+			water.vertex(q[0], { 0, 1, 0 }, { 0, 0 }, { 80, 140, 172, 210 });
+			water.vertex(q[2], { 0, 1, 0 }, { tu, tv }, { 80, 140, 172, 210 });
+			water.vertex(q[1], { 0, 1, 0 }, { tu, 0 }, { 80, 140, 172, 210 });
 		}
 		for (int i = 0; i < (int)Surface::Count; ++i) roadMesh[i] = roads[i].upload();
 		shoulderMesh = shoulder.upload();
 		markingsMesh = marks.upload();
+		uvsAlongFaces(bridge.data, env == "mountain" ? 3.0f : 1.6f);
 		bridgeMesh = bridge.upload();
 		waterMesh = water.upload();
 		meshesBuilt = true;

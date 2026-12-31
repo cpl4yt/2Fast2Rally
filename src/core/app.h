@@ -12,6 +12,12 @@ namespace rally {
 	inline const pe::Input& inputs() { return app().input(); }
 	inline pe::Renderer3D& renderer() { return app().renderer(); }
 
+	// Around a whole 3D picture, its sky included: draws it at the render scale in
+	// the settings, with FXAA and the lighting effects if those are on. What comes after is at full size.
+	void beginScene();
+	void endScene();
+	void shutdownScene();   // while the window is still open
+
 	// Everything drawn in 3D from here on is seen from `cam`.
 	void begin3D(pe::Camera cam);
 

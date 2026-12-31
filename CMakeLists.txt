@@ -17,8 +17,8 @@ set(PRARIE_ENGINE_DIR "${_engine}" CACHE PATH "Path to a Prarie Engine 1.0 check
 if(NOT EXISTS "${PRARIE_ENGINE_DIR}/include/pe/gfx")
     message(FATAL_ERROR "The Prarie Engine 1.0 was not found at ${PRARIE_ENGINE_DIR} - set PRARIE_ENGINE_DIR")
 endif()
-# Neither scripts nor web requests here.
-set(PE_WITH_HTTP OFF CACHE BOOL "" FORCE)
+# Web requests for the online list; no scripts.
+set(PE_WITH_HTTP ON CACHE BOOL "" FORCE)
 set(PE_WITH_LUA OFF CACHE BOOL "" FORCE)
 add_subdirectory("${PRARIE_ENGINE_DIR}" prarie_engine)
 
@@ -43,21 +43,29 @@ pe_add_game(2Fast2Rally
         src/core/noise.cpp
         src/game/carSpec.cpp
         src/game/vehicle.cpp
+        src/game/damage.cpp
         src/game/stage.cpp
         src/game/stageGen.cpp
         src/game/paceNotes.cpp
         src/game/voice.cpp
         src/game/sfx.cpp
+        src/game/surfaces.cpp
         src/game/world.cpp
+        src/game/scenery.cpp
         src/game/carRender.cpp
+        src/game/carInterior.cpp
         src/game/particles.cpp
         src/game/tyreMarks.cpp
         src/game/session.cpp
+        src/game/serverList.cpp
         src/game/leaderboard.cpp
+        src/game/arcade.cpp
         src/game/game.cpp
         src/game/gameMenus.cpp
+        src/game/gameOnline.cpp
         src/game/gameStage.cpp
         src/game/gameHud.cpp
+        src/game/gameArcade.cpp
         src/game/editor.cpp
         src/game/career.cpp
         src/game/gameGarage.cpp

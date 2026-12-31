@@ -2,10 +2,12 @@
 #include <pe/math/types.h>
 #include <pe/math/color.h>
 #include <cstdint>
+#include <random>
 #include "core/physicsEngine.h"
 #include "core/input.h"
 #include "game/carSpec.h"
 #include "game/surface.h"
+#include "game/damage.h"
 
 namespace rally {
 	// What's needed to draw (and hear) a car. Produced by the local Vehicle
@@ -32,6 +34,8 @@ namespace rally {
 		float damage = 0.0f;            // 0..1 overall
 		uint8_t lightsBroken = 0;       // bit0 left, bit1 right, bit2 pod
 		uint8_t wheelMissing = 0;       // bitmask: wheels not on the car (career)
+		CarDents dents;                 // bent bodywork
+		bool shifterOff = false;        // the gear lever has come off in the driver's hand
 	};
 
 	// Wheel indices: 0 FL, 1 FR, 2 RL, 3 RR.
@@ -45,7 +49,7 @@ namespace rally {
 		Surface surface = Surface::Gravel;
 		float slipAngle = 0.0f;
 		float slipRatio = 0.0f;         // visual/audio: 0 grip .. 1 full slide/spin
-		float spinRate = 0.0f;          // rad/s
+		float spinRate = 0.0f;          // rad/s, simulated: see computeWheelForces
 		float longForce = 0.0f, latForce = 0.0f;
 		bool locked = false, spinning = false;
 	};
@@ -97,7 +101,7 @@ namespace rally {
 		// After PhysicsEngine::step(): impact detection, damage, visual state.
 		void postStep(float dt);
 
-		void resetTo(pe::Vec3 pos, float yaw);
+		void resetTo(pe::Vec3 pos, float yaw, float speed = 0.0f);   // speed: already rolling (m/s)
 
 		// --- State ---
 		const CarSpec& spec() const { return spec_; }
@@ -120,6 +124,12 @@ namespace rally {
 		float engineDamage = 0.0f;      // 0..1, reduces power
 		float steeringDamage = 0.0f;    // 0..1, adds pull
 		float suspensionDamage = 0.0f;
+		float steerBent = 0.0f;         // -1..1, the side the knocked rack pulls to (+ right)
+		float wheelDamage[4]{};         // 0..1, bent corner: less grip and damping
+		CarDents dents;                 // bodywork
+		int damageLevel = 2;            // 0 off, 1 looks only, 2 looks and handling
+		pe::Vec3 lastImpactAt{};        // where on the car, car space
+		void clearDamage();
 		float dirt = 0.0f;
 		uint8_t lightsBroken = 0;
 		float lastImpact = 0.0f;        // m/s of the last significant hit (consumed by game)
@@ -138,6 +148,8 @@ namespace rally {
 		bool tcsEnabled = true;
 		bool antiFlip = true;
 		bool engineEnabled = true;      // false during countdown hold
+		bool arcade = false;            // catches spins, levels out in the air, takes no damage
+		bool nitro = false;             // pushing (arcade mode)
 
 		// Events for audio (consumed by the game each frame).
 		int pendingBackfires = 0;
@@ -145,12 +157,14 @@ namespace rally {
 		bool pendingBlowOff = false;
 		bool pendingGrind = false;
 		bool pendingStall = false;
+		bool pendingShifterOff = false;
 
 	private:
-		void computeWheelForces(float dt, const DriveInput& in, const Ground& ground, float driveForceTotal, float brakeIn);
+		void computeWheelForces(float dt, const DriveInput& in, const Ground& ground, float engineTorque, float clutchCap, float G, float brakeIn);
 		void updateGearbox(float dt, const DriveInput& in, float fwdSpeed);
 		float wheelRpm() const;
 		float drivenSpin() const;       // signed average driven-wheel spin (rad/s)
+		void arcadeAssists(float dt, float throttle);
 		float gearRatioSigned() const;  // total ratio incl. final drive, negative in reverse
 
 		PhysicsEngine* physics_ = nullptr;
@@ -161,6 +175,8 @@ namespace rally {
 		float steerAngle_ = 0.0f;
 		float rpm_ = 900.0f;
 		int gear_ = 1;
+		bool shifterOff_ = false;       // for the rest of the stage
+		std::mt19937 luck_{ std::random_device{}() };
 		float shiftTimer_ = 0.0f;
 		float reverseHold_ = 0.0f;
 		bool limiter_ = false;
@@ -169,6 +185,8 @@ namespace rally {
 		float throttle_ = 0.0f;
 		float clutchSlip_ = 0.0f;
 		pe::Vec3 prevVelocity_{};
+		float prevSpinY_ = 0.0f;
+		void applyImpact(pe::Vec3 local, float dSpinY);
 		VehicleTelemetry tele_;
 		CarVisual visual_;
 		float spinAngle_[4]{};
@@ -178,7 +196,7 @@ namespace rally {
 		bool engineRunning_ = true;
 		float clutchEngage_ = 1.0f;     // 0 open .. 1 closed
 		float clutchPedal_ = 0.0f;
-		float driveUsed_ = 0.0f;        // N actually delivered to the ground last tick
+		float clutchTorque_ = 0.0f;     // Nm through the clutch, last step
 		float grindCooldown_ = 0.0f;
 		float misfireTimer_ = 0.0f;
 		unsigned rng_ = 0x2468ace1u;

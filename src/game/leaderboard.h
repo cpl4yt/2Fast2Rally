@@ -8,6 +8,7 @@ namespace rally {
 		double time = 0;          // final time incl. penalties
 		double penalties = 0;
 		int resets = 0;
+		int score = 0;            // arcade boards only: these are ranked by it
 		std::string driver, navigator, car, date;
 		std::vector<double> splits;
 	};

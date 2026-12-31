@@ -1,5 +1,33 @@
 {
-  "length": 4.810, "width": 1.792, "height": 1.381,
-  "wheelRadius": 0.361, "wheelWidth": 0.243, "trackHalf": 0.757, "frontAxleZ": 1.147, "rearAxleZ": -1.401,
-  "belt": 0.960, "roofY": 1.381, "cabFront": 0.795, "cabBack": -1.405, "roofFront": 0.395, "roofBack": -1.205
+  "length": 4.009,
+  "width": 1.629,
+  "height": 1.394,
+  "wheelRadius": 0.31,
+  "wheelWidth": 0.22,
+  "trackHalf": 0.745,
+  "frontAxleZ": 1.26,
+  "rearAxleZ": -1.26,
+  "belt": 0.935,
+  "roofY": 1.36,
+  "cabFront": 0.734,
+  "cabBack": -1.8,
+  "roofFront": 0.003,
+  "roofBack": -1.532,
+  "headlight": [
+    0.48,
+    0.631,
+    1.822
+  ],
+  "taillight": [
+    0.501,
+    0.823,
+    -1.79
+  ],
+  "lamps": [
+    0,
+    0.885,
+    1.647
+  ],
+  "number": true,
+  "source": "rally_hatchback_ametista"
 }

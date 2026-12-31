@@ -61,7 +61,7 @@ namespace rally {
 		}
 	}
 
-	void TyreMarks::draw(const pe::Camera& cam, float light, float maxDist) const {
+	void TyreMarks::draw(const pe::Camera& cam, const pe::Texture& tex, float light, float maxDist) const {
 		if (quads_.empty()) return;
 		float max2 = maxDist * maxDist;
 		for (const Quad& q : quads_) {
@@ -73,6 +73,6 @@ namespace rally {
 			unsigned char a0 = (unsigned char)(q.a0 * fade), a1 = (unsigned char)(q.a1 * fade);
 			flat::quad(q.p[0], q.p[1], q.p[2], q.p[3], { r, g, b, a0 }, { r, g, b, a1 });
 		}
-		flat::draw(nullptr, false, false);
+		flat::draw(&tex, false, false);
 	}
 }

@@ -2,10 +2,12 @@
 #include "core/app.h"
 #include "core/input.h"
 #include "core/ui.h"
+#include "core/anim.h"
 #include "core/audio.h"
 #include "core/log.h"
 #include <pe/input/forceFeedback.h>
 #include <pe/input/joystick.h>
+#include <pe/net/relayProtocol.h>
 #include <cmath>
 #include <cstdio>
 #include <algorithm>
@@ -66,7 +68,7 @@ namespace rally {
 	// Background: the selected car on a turntable.
 	// ------------------------------------------------------------------
 	void Game::drawMenuBackground(float dt) {
-		if (!menuGround_) menuGround_.upload(pe::MeshData::plane(80, 80));
+		if (!menuGround_) menuGround_.upload(pe::MeshData::plane(80, 80, 32));
 		menuSpin_ += dt * 0.25f;
 		Environment env = makeEnvironment("forest", Weather::Clear, TimeOfDay::Dusk);
 		env.fogDensity = 0.012f;
@@ -85,23 +87,36 @@ namespace rally {
 		cam.position = cam.position - right * 2.6f;
 		cam.target = cam.target - right * 2.6f;
 
+		// A newly chosen car drops onto the turntable and bounces on its springs.
+		if (menuCar_ != menuCarRender_.spec().name) { menuCar_ = menuCarRender_.spec().name; menuCarAge_ = 0; }
+		menuCarAge_ += std::min(dt, 0.05f);
+		const float fall = std::max(0.0f, 0.9f - 4.9f * menuCarAge_ * menuCarAge_), landed = menuCarAge_ - 0.43f;
+		const float bounce = -0.09f * anim::ring(landed, 13.0f, 4.5f), beat = (float)pe::Window::time();
+		cam.position.y += 0.08f * std::sin(beat * 0.5f);
+
 		menuVisual_ = CarVisual{};
 		menuVisual_.position = { 0, menuCarRender_.spec().wheelRadius + menuCarRender_.spec().restLength - menuCarRender_.spec().mountY - 0.06f, 0 };
-		menuVisual_.rotation = pe::Quat(1.0f, 0.0f, 0.0f, 0.0f);
-		for (int i = 0; i < 4; ++i) menuVisual_.wheelOffset[i] = menuCarRender_.spec().restLength - 0.06f;
+		menuVisual_.position.y += fall + bounce;
+		menuVisual_.rotation = maths::euler(0.02f * anim::ring(landed, 11.0f, 4.0f), 0, 0.0012f * std::sin(beat * 40.0f));
+		for (int i = 0; i < 4; ++i) menuVisual_.wheelOffset[i] = menuCarRender_.spec().restLength - 0.06f + bounce + (landed < 0 ? 0.06f : 0.0f);
 		menuVisual_.dirt = 0.15f;
-		menuVisual_.steerAngle = 0.25f;
-		menuVisual_.steerInput = 0.4f;
+		menuVisual_.steerInput = 0.6f * std::sin(beat * 0.6f);
+		menuVisual_.steerAngle = 0.5f * menuVisual_.steerInput;
 
-		pe::Vec3 lampPos = { 0, 0.6f, 2.4f };
-		world_.beginFrame(cam, lampPos, maths::unit(pe::Vec3{ 0, -0.1f, 1 }), true, 1.0f);
+		const CarLights lights = menuCarRender_.lights(menuVisual_);
+		world_.beginFrame(cam, &lights);
+		beginScene();
 		world_.drawSky(cam);
 		begin3D(cam);
 		pe::Material& m = world_.colorMaterial();
-		m.texture = &world_.whiteTexture();
-		m.color = pe::Color{ 120, 100, 80, 255 };
+		world_.drawClouds(cam);
+		m.texture = &world_.gravelTexture();
+		m.color = pe::Color{ 215, 200, 185, 255 };
 		renderer().draw(menuGround_, pe::Mat4(1.0f), m);
 		menuCarRender_.draw(world_, menuVisual_, dt, true, CarView::Exterior);
+		world_.drawAmbient(cam, 0.8f);
+		menuCarRender_.drawGlow(world_, menuVisual_, cam);
+		endScene();
 		// Darken the left side for menu legibility.
 		const pe::Vec2 screen = pe::ui::screenSize();
 		shapes::gradientH({ 0, 0, screen.x * 0.62f, screen.y }, pe::Color{ 10, 11, 14, 235 }, pe::Color{ 10, 11, 14, 0 });
@@ -116,7 +131,7 @@ namespace rally {
 			// Logo (res/logo.png): fit into a 270x270 box at the top left.
 			y = H * 0.03f;
 			float sc = std::min(460 * s / logo_.width(), 270 * s / logo_.height());
-			pe::ui::canvas().image(logo_, { x + 95 * s, y, logo_.width() * sc, logo_.height() * sc });
+			pe::ui::canvas().image(logo_, { x + 95 * s, y + 5 * s * std::sin((float)pe::Window::time() * 1.6f), logo_.width() * sc, logo_.height() * sc });
 			y += logo_.height() * sc + 6 * s;
 			ui::text("Co-op rally: one drives, one navigates.", x + 6 * s, y, 28 * s, ui::kText);
 			y += 46 * s;
@@ -131,13 +146,14 @@ namespace rally {
 		y += bh + gap;
 		if (ui::button({ x, y, bw, bh }, "Solo")) openScreen(Screen::SoloSetup);
 		y += bh + gap;
-		if (ui::button({ x, y, bw, bh }, "Host Co-op")) openScreen(Screen::HostMenu);
+		if (ui::button({ x, y, bw, bh }, "Arcade")) openScreen(Screen::Arcade);
 		y += bh + gap;
-		if (ui::button({ x, y, bw, bh }, "Join Co-op")) { joinStatus_.clear(); openScreen(Screen::JoinMenu); }
+		if (ui::button({ x, y, bw, bh }, "Host Co-op")) { joinStatus_.clear(); openScreen(Screen::HostMenu); }
 		y += bh + gap;
-		if (ui::button({ x, y, bw, bh }, "Leaderboards")) { boardStage_ = stageIndex_; openScreen(Screen::Leaderboard); }
+		if (ui::button({ x, y, bw, bh }, "Join Co-op")) openJoinMenu();
 		y += bh + gap;
-		if (ui::button({ x, y, bw, bh }, "Stage Editor")) editorOpen(stageIndex_);
+		if (ui::button({ x, y, bw * 0.49f, bh }, "Leaderboards")) { boardStage_ = stageIndex_; openScreen(Screen::Leaderboard); }
+		if (ui::button({ x + bw * 0.51f, y, bw * 0.49f, bh }, "Stage Editor")) editorOpen(stageIndex_);
 		y += bh + gap;
 		if (ui::button({ x, y, bw, bh }, "Settings")) { settingsReturn_ = Screen::MainMenu; openScreen(Screen::Settings); }
 		y += bh + gap;
@@ -198,68 +214,6 @@ namespace rally {
 			return;
 		}
 		if (ui::button({ x + w * 0.64f, y, w * 0.36f, 66 * s }, "Back") || ui::back()) openScreen(Screen::MainMenu);
-	}
-
-	void Game::screenHostMenu() {
-		float s = ui::s();
-		int H = pe::ui::screenSize().y;
-		float x = 90 * s, y = H * 0.12f, w = 640 * s, h = 56 * s, g = 12 * s;
-		ui::text("HOST CO-OP", x, y, 70 * s, ui::kAccent, ui::Left, true);
-		y += 100 * s;
-		ui::textField({ x, y, w, h }, "Your name", settings().playerName, 20); y += h + g;
-		ui::textField({ x, y, w, h }, "UDP port", portText_, 5); y += h + g * 2;
-		ui::text("Your partner joins using one of these addresses:", x, y, 22 * s, ui::kTextDim); y += 32 * s;
-		static std::vector<std::string> ips = Session::localAddresses();
-		for (auto& ip : ips) { ui::text(ip, x + 20 * s, y, 26 * s, ui::kText); y += 32 * s; }
-		ui::text("Over the internet: forward the UDP port on your router,", x, y + 8 * s, 20 * s, ui::kTextDim);
-		ui::text("or use a VPN like Tailscale / ZeroTier / WireGuard.", x, y + 34 * s, 20 * s, ui::kTextDim);
-		y += 84 * s;
-		if (ui::button({ x, y, w * 0.6f, 66 * s }, "Create Lobby")) {
-			int port = std::atoi(portText_.c_str());
-			if (port <= 0 || port > 65535) port = 27420;
-			settings().port = port;
-			settings().save(kSettingsPath);
-			if (session_.host((uint16_t)port, settings().playerName)) {
-				lobby_ = LobbyState{};
-				lobby_.hostName = settings().playerName;
-				lobby_.stage = stageIndex_;
-				lobby_.car = carIndex_;
-				lobby_.weather = (int)weather_;
-				lobby_.timeOfDay = (int)timeOfDay_;
-				openScreen(Screen::Lobby);
-			}
-			else joinStatus_ = "Could not open UDP port " + std::to_string(port) + " (already in use?)";
-		}
-		if (ui::button({ x + w * 0.64f, y, w * 0.36f, 66 * s }, "Back") || ui::back()) openScreen(Screen::MainMenu);
-		if (!joinStatus_.empty()) ui::text(joinStatus_, x, y + 84 * s, 22 * s, ui::kBad);
-	}
-
-	void Game::screenJoinMenu() {
-		float s = ui::s();
-		int H = pe::ui::screenSize().y;
-		float x = 90 * s, y = H * 0.12f, w = 640 * s, h = 56 * s, g = 12 * s;
-		ui::text("JOIN CO-OP", x, y, 70 * s, ui::kAccent, ui::Left, true);
-		y += 100 * s;
-		ui::textField({ x, y, w, h }, "Your name", settings().playerName, 20); y += h + g;
-		ui::textField({ x, y, w, h }, "Host address", joinAddress_, 64); y += h + g;
-		ui::textField({ x, y, w, h }, "UDP port", portText_, 5); y += h + g * 2;
-		bool connecting = session_.active() && !session_.partnerConnected();
-		if (connecting) {
-			connectTimer_ += frameDt_;
-			if (connectTimer_ > 10.0f) { session_.stop(); joinStatus_ = "No answer from host. Check the address, port and firewall."; }
-		}
-		if (ui::button({ x, y, w * 0.6f, 66 * s }, connecting ? "Connecting..." : "Join", !connecting)) {
-			int port = std::atoi(portText_.c_str());
-			if (port <= 0 || port > 65535) port = 27420;
-			settings().port = port;
-			settings().lastJoinAddress = joinAddress_;
-			settings().save(kSettingsPath);
-			connectTimer_ = 0;
-			if (session_.join(joinAddress_, (uint16_t)port, settings().playerName)) joinStatus_ = "Connecting to " + joinAddress_ + "...";
-			else joinStatus_ = "Could not resolve " + joinAddress_;
-		}
-		if (ui::button({ x + w * 0.64f, y, w * 0.36f, 66 * s }, "Back") || ui::back()) { session_.stop(); openScreen(Screen::MainMenu); }
-		if (!joinStatus_.empty()) ui::text(joinStatus_, x, y + 84 * s, 22 * s, ui::kTextDim);
 	}
 
 	// Starts the lobby's stage, or the current rally stage when a rally is running.
@@ -339,7 +293,11 @@ namespace rally {
 
 		bool& myReady = host ? lobby_.hostReady : lobby_.clientReady;
 		bool before = myReady;
-		ui::toggle({ x, y, w, h }, "I'm ready", myReady);
+		// The host has a second button here: share the code, or send the partner away.
+		bool canKick = host && lobby_.clientConnected, canCopy = host && !canKick && !session_.roomCode().empty();
+		ui::toggle({ x, y, canKick || canCopy ? w * 0.6f : w, h }, "I'm ready", myReady);
+		if (canKick && ui::button({ x + w * 0.64f, y, w * 0.36f, h }, "Remove partner")) session_.kickPartner("The host removed you from the rally.");
+		if (canCopy && ui::button({ x + w * 0.64f, y, w * 0.36f, h }, "Copy code")) pe::Window::setClipboardText(pe::relay::prettyCode(session_.roomCode()));
 		if (myReady != before) {
 			if (host) lobbyChanged();
 			else session_.sendLobbyRequest({ {"ready", myReady} });
@@ -349,24 +307,16 @@ namespace rally {
 		if (host) {
 			bool canStart = lobby_.clientConnected && lobby_.hostReady && lobby_.clientReady;
 			if (ui::button({ x, y, w * 0.6f, 66 * s }, "START STAGE", canStart) || (auto_.netHost && canStart)) { hostStartStage(); return; }
-			if (!lobby_.clientConnected) {
-				static std::vector<std::string> ips = Session::localAddresses();
-				std::string tip = "Waiting for partner. Share: ";
-				for (size_t i = 0; i < ips.size() && i < 2; ++i) tip += (i ? ", " : "") + ips[i];
-				tip += " port " + std::to_string(session_.port());
-				ui::text(tip, x, y + 80 * s, 22 * s, ui::kTextDim);
-			}
+			if (!lobby_.clientConnected || !relayLost_.empty()) drawJoinHelp(x, y + 80 * s);
 		}
 		else ui::text(lobby_.hostReady && lobby_.clientReady ? "Waiting for host to start..." : "Get ready!", x, y + 20 * s, 24 * s, ui::kTextDim);
 		if (ui::button({ x + w * 0.64f, y, w * 0.36f, 66 * s }, "Leave") || ui::back()) {
-			session_.stop();
 			lobby_ = LobbyState{};
 			openScreen(Screen::MainMenu);
+			return;
 		}
 		if (session_.partnerConnected()) {
-			char buf[64];
-			std::snprintf(buf, sizeof buf, "Ping %u ms", session_.ping());
-			ui::text(buf, x, H - 50 * s, 20 * s, ui::kTextDim);
+			ui::text("Ping " + session_.pingText(), x, H - 50 * s, 20 * s, ui::kTextDim);
 		}
 	}
 
@@ -391,22 +341,60 @@ namespace rally {
 		bool video = false;
 		switch (settingsTab_) {
 		case 0: {
-			video |= ui::toggle({ x, y, w, h }, "Fullscreen (F11)", cfg.fullscreen); y += h + g;
-			video |= ui::toggle({ x, y, w, h }, "V-Sync", cfg.vsync); y += h + g;
-			ui::toggle({ x, y, w, h }, "4x MSAA (restart to apply)", cfg.msaa); y += h + g;
-			ui::slider({ x, y, w, h }, "Field of view", cfg.fov, 55, 100, "%.0f", 1.0f); y += h + g;
+			// What it costs on the left, the window and the camera on the right.
+			const float x2 = x + w + 50 * s, w2 = std::min(w, pe::ui::screenSize().x - x2 - 40 * s);
+			float y2 = y;
+			int preset = cfg.preset();
+			const bool custom = preset == Settings::kPresets;
+			std::vector<std::string> presets = { "Low", "Medium", "High", "Ultra" };
+			if (custom) presets.push_back("Custom");
+			if (ui::choice({ x, y, w, h }, "Quality", preset, presets) && preset < Settings::kPresets) cfg.applyPreset(preset);
+			y += h + g;
+			if (ui::slider({ x, y, w, h }, "Render scale", cfg.renderScale, 0.5f, 1.0f)) cfg.renderScale = std::round(cfg.renderScale * 20.0f) / 20.0f;
+			y += h + g;
+			ui::choice({ x, y, w, h }, "Anti-aliasing", cfg.antiAliasing, { "Off", "FXAA", "4x MSAA" }); y += h + g;
+			ui::toggle({ x, y, w, h }, "Lighting effects", cfg.lightingEffects); y += h + g;
+			if (ui::slider({ x, y, w, h }, "Draw distance", cfg.drawDistance, 200, 900, "%.0f m", 1.0f)) cfg.drawDistance = std::round(cfg.drawDistance / 10.0f) * 10.0f;
+			y += h + g;
+			ui::choice({ x, y, w, h }, "Trees", cfg.treeDetail, { "Low", "Medium", "High", "Ultra" }); y += h + g;
+			ui::choice({ x, y, w, h }, "Spectators", cfg.crowdDetail, { "Off", "Nearby", "All" }); y += h + g;
+			ui::choice({ x, y, w, h }, "Particles", cfg.particleQuality, { "Off", "Low", "High" }); y += h + g;
+			ui::toggle({ x, y, w, h }, "Birds, leaves and fireflies", cfg.ambientLife); y += h + g;
+			// MSAA belongs to the window, which is made once.
+			// With effects or a smaller picture, MSAA is that picture's: no restart.
+			if ((cfg.antiAliasing == 2) != config_.msaa && !cfg.lightingEffects && cfg.renderScale >= 0.995f) ui::text("Restart the game to turn 4x MSAA " + std::string(config_.msaa ? "off" : "on"), x, y + 4 * s, 20 * s, ui::kAccent);
+
+			video |= ui::toggle({ x2, y2, w2, h }, "Fullscreen (F11)", cfg.fullscreen); y2 += h + g;
+			{
+				static const int sizes[][2] = { { 1280, 720 }, { 1366, 768 }, { 1600, 900 }, { 1920, 1080 }, { 2560, 1440 } };
+				std::vector<std::string> names;
+				int size = (int)std::size(sizes);
+				for (int i = 0; i < (int)std::size(sizes); ++i) {
+					names.push_back(std::to_string(sizes[i][0]) + " x " + std::to_string(sizes[i][1]));
+					if (sizes[i][0] == cfg.windowW && sizes[i][1] == cfg.windowH) size = i;
+				}
+				if (size == (int)std::size(sizes)) names.push_back(std::to_string(cfg.windowW) + " x " + std::to_string(cfg.windowH));
+				if (ui::choice({ x2, y2, w2, h }, "Window size", size, names) && size < (int)std::size(sizes)) { cfg.windowW = sizes[size][0]; cfg.windowH = sizes[size][1]; video = true; }
+				y2 += h + g;
+			}
+			video |= ui::toggle({ x2, y2, w2, h }, "V-Sync", cfg.vsync); y2 += h + g;
+			{
+				static const int limits[] = { 0, 30, 45, 60, 90, 120, 144 };
+				int limit = 0;
+				for (int i = 0; i < (int)std::size(limits); ++i) if (limits[i] == cfg.fpsLimit) limit = i;
+				if (ui::choice({ x2, y2, w2, h }, "FPS limit", limit, { "Off", "30", "45", "60", "90", "120", "144" })) { cfg.fpsLimit = limits[limit]; video = true; }
+				y2 += h + g;
+			}
+			ui::toggle({ x2, y2, w2, h }, "Show FPS", cfg.showFps); y2 += h + g;
+			ui::slider({ x2, y2, w2, h }, "Field of view", cfg.fov, 55, 100, "%.0f", 1.0f); y2 += h + g;
 			{
 				// Cockpit camera, shown in cm.
 				float hcm = cfg.seatHeight * 100.0f, fcm = cfg.seatForward * 100.0f;
-				ui::slider({ x, y, w * 0.49f, h }, "Seat height", hcm, -15, 15, "%+.0f cm", 1.0f);
-				ui::slider({ x + w * 0.51f, y, w * 0.49f, h }, "Seat forward", fcm, -20, 15, "%+.0f cm", 1.0f);
+				ui::slider({ x2, y2, w2, h }, "Seat height", hcm, -15, 15, "%+.0f cm", 1.0f); y2 += h + g;
+				ui::slider({ x2, y2, w2, h }, "Seat forward", fcm, -20, 15, "%+.0f cm", 1.0f); y2 += h + g;
 				cfg.seatHeight = hcm * 0.01f; cfg.seatForward = fcm * 0.01f;
-				y += h + g;
 			}
-			ui::slider({ x, y, w, h }, "In-car head movement", cfg.headMovement, 0, 1); y += h + g;
-			ui::slider({ x, y, w, h }, "Draw distance", cfg.drawDistance, 200, 900, "%.0f m", 1.0f); y += h + g;
-			ui::choice({ x, y, w, h }, "Particles", cfg.particleQuality, { "Off", "Low", "High" }); y += h + g;
-			ui::toggle({ x, y, w, h }, "Show FPS", cfg.showFps); y += h + g;
+			ui::slider({ x2, y2, w2, h }, "In-car head movement", cfg.headMovement, 0, 1); y2 += h + g;
 			break;
 		}
 		case 1: {
@@ -457,15 +445,17 @@ namespace rally {
 			ui::text("Alt key", c1 + cw + 6 * s, y, 20 * s, ui::kTextDim);
 			ui::text("Gamepad", c1 + 2 * (cw + 6 * s), y, 20 * s, ui::kTextDim);
 			y += 28 * s;
+			// As tall as fits above the Save button.
+			const float actionH = std::min(rowH, (H - 108 * s - y) / (int)Action::Count);
 			for (int a = 0; a < (int)Action::Count; ++a) {
-				ui::text(actionName((Action)a), x, y + 6 * s, 21 * s, ui::kText);
+				ui::text(actionName((Action)a), x, y + 3 * s, 20 * s, ui::kText);
 				for (int kind = 0; kind < 3; ++kind) {
-					pe::Rect r = { c1 + kind * (cw + 6 * s), y, cw, rowH - 4 * s };
+					pe::Rect r = { c1 + kind * (cw + 6 * s), y, cw, actionH - 4 * s };
 					bool waiting = rebindAction_ == a && rebindKind_ == kind;
 					std::string label = waiting ? "press..." : kind == 0 ? keyName(cfg.keys[a]) : kind == 1 ? keyName(cfg.keysAlt[a]) : (cfg.joy[a] > 0 ? input::joyButtonName(cfg.joy[a]) : padName(cfg.pad[a]));
 					if (ui::button(r, label)) { rebindAction_ = a; rebindKind_ = kind; }
 				}
-				y += rowH;
+				y += actionH;
 			}
 			// --- Right column: gamepad / wheel ---
 			float x2 = x + w + 50 * s;
@@ -510,6 +500,7 @@ namespace rally {
 			ui::toggle({ x, y, w, h }, "ABS", cfg.abs); y += h + g;
 			ui::toggle({ x, y, w, h }, "Traction control", cfg.tcs); y += h + g;
 			ui::toggle({ x, y, w, h }, "Anti-flip assist", cfg.antiFlip); y += h + g;
+			ui::choice({ x, y, w, h }, "Damage", cfg.damage, { "Off", "Looks only", "Full" }); y += h + g;
 			ui::toggle({ x, y, w, h }, "AI co-driver voice", cfg.aiCodriverVoice); y += h + g;
 			ui::choice({ x, y, w, h }, "Default camera", cfg.defaultCamera, { "Chase", "Near chase", "Bonnet", "Cockpit" }); y += h + g;
 			break;
@@ -533,29 +524,32 @@ namespace rally {
 		y += 100 * s;
 		std::vector<std::string> stages;
 		for (auto& d : stageDefs_) stages.push_back(d.name);
-		for (auto& e : eventNames_) stages.push_back("Rally: " + e);
+		ui::choice({ x + w * 0.62f, y, w * 0.38f, 54 * s }, "Board", boardKind_, { "Rally times", "Arcade scores" });
+		const bool arcade = boardKind_ == 1;
+		if (!arcade) for (auto& e : eventNames_) stages.push_back("Rally: " + e);
+		boardStage_ = std::clamp(boardStage_, 0, std::max(0, (int)stages.size() - 1));
 		ui::choice({ x, y, w * 0.6f, 54 * s }, "Stage", boardStage_, stages);
 		y += 74 * s;
 		if (!stageDefs_.empty()) {
 			bool rallyBoard = boardStage_ >= (int)stageDefs_.size();
-			const auto& top = leaderboard_.top(rallyBoard ? rallyBoardId(boardStage_ - (int)stageDefs_.size()) : stageDefs_[std::clamp(boardStage_, 0, (int)stageDefs_.size() - 1)].id);
+			const auto& top = leaderboard_.top(arcade ? arcadeBoardId(boardStage_) : rallyBoard ? rallyBoardId(boardStage_ - (int)stageDefs_.size()) : stageDefs_[std::clamp(boardStage_, 0, (int)stageDefs_.size() - 1)].id);
 			float cols[] = { 0, 60, 230, 430, 630, 860 };
-			const char* heads[] = { "#", "Time", "Driver", "Navigator", "Car", "Date" };
+			const char* heads[] = { "#", arcade ? "Score" : "Time", "Driver", arcade ? "Difficulty" : "Navigator", "Car", "Date" };
 			for (int i = 0; i < 6; ++i) ui::text(heads[i], x + cols[i] * s, y, 22 * s, ui::kTextDim);
 			y += 36 * s;
-			if (top.empty()) ui::text("No times yet - go set one!", x, y, 26 * s, ui::kText);
+			if (top.empty()) ui::text(arcade ? "No scores yet - go set one!" : "No times yet - go set one!", x, y, 26 * s, ui::kText);
 			for (size_t i = 0; i < top.size(); ++i) {
 				const RunRecord& r = top[i];
 				pe::Color c = i == 0 ? ui::kAccent : ui::kText;
 				ui::text(std::to_string(i + 1), x + cols[0] * s, y, 26 * s, c);
-				ui::text(ui::formatTime(r.time) + (r.penalties > 0 ? "*" : ""), x + cols[1] * s, y, 26 * s, c);
+				ui::text(arcade ? std::to_string(r.score) : ui::formatTime(r.time) + (r.penalties > 0 ? "*" : ""), x + cols[1] * s, y, 26 * s, c);
 				ui::text(r.driver, x + cols[2] * s, y, 24 * s, ui::kText);
 				ui::text(r.navigator, x + cols[3] * s, y, 24 * s, ui::kText);
 				ui::text(r.car, x + cols[4] * s, y, 22 * s, ui::kTextDim);
 				ui::text(r.date, x + cols[5] * s, y, 22 * s, ui::kTextDim);
 				y += 40 * s;
 			}
-			ui::text("* includes penalties", x, H - 160 * s, 20 * s, ui::kTextDim);
+			if (!arcade) ui::text("* includes penalties", x, H - 160 * s, 20 * s, ui::kTextDim);
 		}
 		if (ui::button({ x, H - 110 * s, 300 * s, 60 * s }, "Back") || ui::back()) openScreen(Screen::MainMenu);
 	}
@@ -615,6 +609,7 @@ namespace rally {
 		head(rx, ry, "RULES");
 		line(rx, ry, "Reset or roll over: +5 s.   Cut a corner: +2 s.");
 		line(rx, ry, "Rally mode: pick an event, drive its stages back to back.");
+		line(rx, ry, "Arcade: no penalties. Beat the clock, chain tricks, burn nitro (Left Shift).");
 
 		if (ui::button({ x, H - 100 * s, 340 * s, 62 * s }, firstRun_ ? "Let's go!" : "Back") || ui::back()) {
 			firstRun_ = false;
@@ -636,7 +631,7 @@ namespace rally {
 			y += 60 * s;
 		};
 		item("2Fast2Rally", "Christian Larsen - game design, logo and the Prairie engine it is built on.");
-		item("Prairie engine", "Rigid-body physics, ENet networking, tree/rock/grass models and textures, menu music.");
+		item("Prairie engine", "Rigid-body physics and ENet networking.");
 		item("SDL3", "Sam Lantinga and contributors - zlib license.");
 		item("ENet", "Lee Salzman - MIT license.");
 		item("JSON for Modern C++", "Niels Lohmann - MIT license.");
@@ -644,8 +639,9 @@ namespace rally {
 		item("Co-driver voice", "Generated with Windows text-to-speech (tools/genvoice.ps1).");
 		item("Engine, surface and weather sounds", "Synthesised in real time.");
 		item("Crash, glass, starter, crowd and workshop sounds", "Sonniss GDC Game Audio Bundle: Coll Anderson, Carlo Ascrizzi, Sound Ex Machina, Soundopolis, Varazuvi.");
-		item("Car models", "LowPoly_Cars_01 pack (from the project's asset folder) - author and licence to be confirmed.");
-		item("Menu sounds, garage part models", "Kenney (kenney.nl) - Interface Sounds, Car Kit - CC0.");
+		item("Car models", "Kayque Rotondo - Rally Cars Low Poly 3D Models - CC0.");
+		item("Spectators, trees and rocks", "Quaternius - Animated Characters Pack, Ultimate Nature Pack - CC0.");
+		item("Menu sounds, garage part and trackside models", "Kenney (kenney.nl) - Interface Sounds, Car Kit, Racing Kit - CC0.");
 		item("Tarmac and garage textures", "ambientCG and Poly Haven - CC0.");
 		ui::text(std::string("Version ") + PE_GAME_VERSION, x, H - 150 * s, 22 * s, ui::kTextDim);
 		if (ui::button({ x, H - 110 * s, 300 * s, 60 * s }, "Back") || ui::back()) openScreen(Screen::MainMenu);

@@ -1,0 +1,4 @@
+"Ultimate Nature Pack" by Quaternius
+https://quaternius.itch.io/150-lowpoly-nature-models
+CC0 1.0 (public domain): https://creativecommons.org/publicdomain/zero/1.0/
+Prepared for the game by tools/importmodels.js.

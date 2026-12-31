@@ -1,5 +1,33 @@
 {
-  "length": 4.706, "width": 1.995, "height": 1.540,
-  "wheelRadius": 0.371, "wheelWidth": 0.279, "trackHalf": 0.853, "frontAxleZ": 1.233, "rearAxleZ": -1.313,
-  "belt": 1.160, "roofY": 1.540, "cabFront": 0.847, "cabBack": -1.353, "roofFront": 0.447, "roofBack": -1.153
+  "length": 4.318,
+  "width": 1.629,
+  "height": 1.225,
+  "wheelRadius": 0.3,
+  "wheelWidth": 0.2,
+  "trackHalf": 0.71,
+  "frontAxleZ": 1.21,
+  "rearAxleZ": -1.21,
+  "belt": 0.804,
+  "roofY": 1.26,
+  "cabFront": 0.544,
+  "cabBack": -1.33,
+  "roofFront": 0.059,
+  "roofBack": -0.981,
+  "headlight": [
+    0.57,
+    0.566,
+    2.044
+  ],
+  "taillight": [
+    0.645,
+    0.603,
+    -1.955
+  ],
+  "lamps": [
+    0,
+    0.44,
+    2.182
+  ],
+  "number": true,
+  "source": "rally_coupe_facho"
 }

@@ -9,11 +9,11 @@
 namespace rally {
 	// Bump whenever a payload shape changes so mismatched builds refuse
 	// each other cleanly instead of misreading packets.
-	inline constexpr uint32_t kProtocolVersion = 2; // 2 = v1.0 (rally mode, night)
+	inline constexpr uint32_t kProtocolVersion = 3; // 3 = bodywork damage
 
 	// First byte of every packet identifies the payload.
 	enum class Msg : uint8_t {
-		Hello = 1,        // client -> host (reliable): JSON {name, protocolVersion}
+		Hello = 1,        // client -> host (reliable): JSON {name, protocolVersion, password?}
 		Rejected = 2,     // host -> client (reliable): reason text
 		Lobby = 3,        // host -> client (reliable): JSON lobby state (roles, stage, car, ready flags)
 		Ready = 4,        // client -> host (reliable): 1 byte ready flag
@@ -64,6 +64,7 @@ namespace rally {
 		float splitTimes[2];
 		uint16_t backfireSeq, shiftSeq, impactSeq, cuts;
 		float impactStrength;
+		uint8_t dents[dent::Count];
 	};
 #pragma pack(pop)
 
@@ -71,29 +72,50 @@ namespace rally {
 	void unpackCar(const CarStatePacket& p, CarVisual& v);
 
 	struct NetEvent {
-		enum Kind { Connected, Disconnected, Rejected, Lobby, LobbyRequest, Start, CarState, NoteCall, StageEvent, Pause, BackToLobby, Chat } kind;
-		std::string text;
+		enum Kind { Connected, Disconnected, Rejected, Lobby, LobbyRequest, Start, CarState, NoteCall, StageEvent, Pause, BackToLobby, Chat,
+			RelayReady,   // hosting online: the room is open, see Session::roomCode()
+			RelayLost     // hosting online: no room, or nobody new can join any more
+		} kind;
+		std::string text;     // who, what was said, or why
 		nlohmann::json json;
 		CarStatePacket car{};
 		int value = 0;
 	};
 
+	// Two players: the host and one partner. The partner connects straight to the
+	// host, or (hostOnline / joinRoom) both connect out to a relay that matches
+	// them by a room code, so nobody has to open a port.
+	//
+	// A room is open to strangers, so nothing that arrives is trusted: poll()
+	// only reports messages the sender is allowed to send, with every value
+	// checked and in range.
 	class Session {
 	public:
-		bool host(uint16_t port, const std::string& name);
-		bool join(const std::string& address, uint16_t port, const std::string& name);
+		// An empty password lets anyone who can reach us join.
+		bool host(uint16_t port, const std::string& name, const std::string& password = "");
+		bool hostOnline(const std::string& relayHost, uint16_t relayPort, const std::string& name, const std::string& password = "");
+		bool join(const std::string& address, uint16_t port, const std::string& name, const std::string& password = "");
+		bool joinRoom(const std::string& relayHost, uint16_t relayPort, const std::string& code, const std::string& name, const std::string& password = "");
+		bool rejoin();   // the last join again
 		void stop();
 
 		bool active() const { return net_.isActive(); }
 		bool isHost() const { return net_.role() == pe::NetworkManager::Role::Host; }
+		bool relayed() const { return net_.relayed(); }
 		bool partnerConnected() const { return partner_; }
 		const std::string& partnerName() const { return partnerName_; }
-		uint32_t ping() const { return net_.roundTripMs(); }
-		const std::string& lastJoinAddress() const { return address_; }
 		uint16_t port() const { return port_; }
+		// Hosting online: the join code once the room is open, else "".
+		const std::string& roomCode() const { return net_.relayCode(); }
+		// Hosting online: what the online list shows. A room that is never described stays unlisted.
+		void setRoomInfo(const std::string& info) { net_.setRelayInfo(info); }
+		// "42 ms". Through a relay only our own half of the way can be measured.
+		std::string pingText() const;
 
 		void poll(std::vector<NetEvent>& out);
 
+		// Host: send the partner away.
+		void kickPartner(const std::string& reason);
 		void sendLobby(const LobbyState& l);
 		void sendLobbyRequest(const nlohmann::json& j);
 		void sendStart(const nlohmann::json& j);
@@ -106,13 +128,35 @@ namespace rally {
 
 		// Local IPv4 addresses to show the host (so they can tell their partner).
 		static std::vector<std::string> localAddresses();
+		// Printable ASCII, trimmed, at most 20 characters, never empty.
+		static std::string sanitizeName(const std::string& name);
 
 	private:
+		struct Waiting { uint32_t peer; double since; };
+		// A token bucket: the partner can only send so much per second.
+		struct Budget {
+			double tokens = -1.0, at = 0.0;   // -1 = not used yet (starts full)
+			bool spend(double perSecond, double burst, double now);
+		};
+		// How the last join was made, for rejoin().
+		struct Target { bool room = false; std::string address, code, name, password; uint16_t port = 0; };
+
 		void sendReliable(Msg t, const std::string& payload);
+		void hostHello(uint32_t peer, const std::string& data, std::vector<NetEvent>& out);
+		void refuse(uint32_t peer, const std::string& reason);
+		void stopWaiting(uint32_t peer);
+		void message(Msg type, const std::string& data, std::vector<NetEvent>& out);
+
 		pe::NetworkManager net_;
-		std::string myName_, partnerName_, address_;
+		std::string myName_, partnerName_;
 		uint16_t port_ = 0;
 		bool partner_ = false;
-		uint32_t partnerPeer_ = 0;
+		uint32_t partnerPeer_ = 0;             // host: 0 = none
+		Target last_;
+		std::string password_;                 // host: needed to join
+		std::vector<double> badPasswords_;     // host: when the recent wrong guesses came in
+		std::vector<Waiting> waiting_;         // host: connected, no accepted Hello yet
+		Budget carBudget_, otherBudget_;       // host: what the partner sends
+		bool relayReported_ = false, relayLossReported_ = false;
 	};
 }

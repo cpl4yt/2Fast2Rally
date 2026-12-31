@@ -1,12 +1,74 @@
 # Changelog
 
+## Unreleased - sound everywhere
+
+- **Crashes sound like what you hit**: wood, marker posts, rock, plastic barriers, tents and hoardings, earth.
+- **Things breaking**: bodywork, headlights, windscreen, punctures, a wheel coming off, parts falling off, a snapped timing belt, a seized engine, gear grinding, steam when overheating.
+- **Driving**: new tyre, squeal, wind and rain sounds, water spray, bridge planks, gear shifts, handbrake, suspension knocks, landings, brake squeal.
+- **Stages**: forest, night, mountain and snow ambience, a crowd with cowbells and air horns.
+- All are made in code; a recording with the same name in the audio folders replaces them.
+
+## Unreleased - loose gear lever
+
+- Every change into a forward gear has a 1 in 1000 chance of pulling the gear lever off in the driver's hand. With a sequential or H-pattern gearbox you are stuck in that gear for the rest of the stage; the automatic carries on.
+
 ## Unreleased - engine sound
 
 - **New synthesised engine** (used for cars without a recorded engine pack): exhaust pulses through a pipe and body resonance, a different character for the four-, five-, six- and eight-cylinder cars, overrun crackle, rev-limiter stutter, gearbox whine and a fuller turbo whistle.
 
+## Unreleased - rally interiors
+
+- **Every car has its own competition cockpit**, after the rally car it stands for: Integrale, Stratos, Fiesta R2, Lancer Evo, quattro S1, Mini Cooper, Rally1, Escort Mk2 and a T1 cross-country truck.
+- Full roll cages with door bars (roll bar and stays in the Stratos and Mini), bucket seats with harnesses, dashboard instruments and switches, tripmeters or a roadbook, pedals, extinguisher, spare wheel, window nets and a mirror.
+- Each has its own steering wheel, gear lever (H-pattern or sequential) and hydraulic handbrake; the crew's hands reach for them.
+
+## Unreleased - performance, graphics settings and damage
+
+- **Much faster**, above all on integrated graphics: distant trees and rocks are drawn together in large pieces with simpler shapes, and hidden ground, hills and sky are skipped.
+- **Graphics settings**: Low / Medium / High / Ultra presets, or set render scale, anti-aliasing (FXAA or MSAA), draw distance, trees, spectators, particles, birds and leaves, window size and FPS limit one by one.
+- **Car reflections, sun shadows and road depth**: paint and glass mirror the sky, trees and cars cast shadows, gravel and tarmac have relief and shine when wet. Part of *Lighting effects*.
+- **HDR and bloom**: highlights roll off instead of clipping, and bright things such as snow and car lamps glow a little. *Lighting effects* in the Graphics settings; on in the High and Ultra presets (it costs frame rate on integrated graphics). Needs the matching engine change.
+- **Car damage you can see**: bodywork crumples where it is hit, paint scrapes, headlights go out one at a time, the windscreen cracks, wheels bend, and debris and engine smoke fly. *Damage* in the Gameplay settings: off, looks only, or looks and handling.
+- **New trees, rocks, stumps and logs**, with snow on them on the snow stages, and bushes along the verges (CC0, by Quaternius; `tools/importmodels.js` prepares them). New ground textures. The old ones, the tall grass and the menu music are gone.
+- Co-op needs this version on both sides.
+- `--bench` measures the frame rate over a stage; `--quality 0-3` picks a preset.
+
+## Unreleased - online play
+
+- **Host online**: your partner joins with a room code, no port forwarding. Both players connect to a relay server, the one Restaurant Simulator uses.
+- **Online rallies** on the Join screen: open rooms to pick from. Hosts can stay unlisted.
+- Optional join passwords, for online and direct hosting.
+- The host can remove a partner from the lobby. The room code can be copied, and Ctrl+V pastes into text fields.
+- Joining by address still works, also as `address:port`. Both players need this version.
+- Fixed: a host who was navigating got a Reconnect button that broke the lobby when the driver dropped out. Now whoever joined does the reconnecting, driver or navigator.
+- Everything the other player sends is checked, since a room can be joined by strangers.
+
+## Unreleased - new models
+
+- All nine cars have new bodies and wheels with painted liveries, glass you can see the crew through, and lamps that light up. Names and handling are the same.
+- Spectators are animated people who watch the car and cheer. Marshals stand by the crowds, the start and the finish.
+- New start and finish gantries, plus barriers in front of the crowds, flags, tents and billboards. Barriers are solid.
+- The models are CC0; `tools/importmodels.js` prepares them (see ASSETS.md).
+
+## Unreleased - textures
+
+- Everything in the world has a texture instead of a flat colour: cars, cockpit, crew, spectators, gantries, bridges, road lines, water, hills and garage parts. Clouds in the sky.
+- Cloth, wood, concrete, plastic, metal, cardboard, snow and rocky hills use photos (CC0, listed in ASSETS.md). `tools/gentextures.js` makes the rest.
+- Headlights, rally spots and tail lights each throw their own cone, with a different light pattern for each kind. A broken lamp goes dark on its side.
+- Fixed: bridge decks showed through the road in strips.
+
+## Unreleased - animations
+
+- **Stages**: the camera flies round the car before the start and after the finish, start lights count down to green, confetti at the line, and the results roll in with the time counting up.
+- **HUD**: pace notes slide and pop, the needles sweep at the start, the gear jumps on a shift, penalties shake the clock, hits flash the edges, and speed streaks at high speed.
+- **In the car**: arms that steer, shift and pull the handbrake, a co-driver who turns the page for each call, heads thrown about by the car, and wipers in rain and snow.
+- **Around the stage**: trees and grass sway and grass bends away from the car, spectators watch, jump, wave and take flash photos, banners swing, stars twinkle, and there are birds, leaves and fireflies.
+- **Effects**: sparks on impacts, dust rings on landings, spray on wet tarmac, glowing lamps and brake lights, and a chase camera that leans, dips and shakes (*In-car head movement* turns that and the speed streaks down).
+- **Menus and garage**: screens and buttons slide in, switches and sliders move, new cars drop onto the turntable, and the car rocks as you work on it.
+
 ## Unreleased - engine 1.0
 
-- Moved from raylib to The Prarie Engine 1.0. Looks, handling, saves and settings carry over, and co-op works with the previous version.
+- Moved from raylib to The Prarie Engine 1.0. Looks, handling, saves and settings carry over.
 - Fixed: the gamepad's stick and triggers did nothing by default (they were bound to a wheel).
 - Fixed: axes bound to a wheel or pedals were forgotten after a restart.
 - Fixed: the numbers on the doors were nearly black.

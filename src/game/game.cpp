@@ -3,9 +3,11 @@
 #include "game/stageGen.h"
 #include "core/input.h"
 #include "core/ui.h"
+#include "core/anim.h"
 #include "core/audio.h"
 #include "core/flat.h"
 #include <pe/input/forceFeedback.h>
+#include <pe/render/drawStats.h>
 #include "core/log.h"
 #include <filesystem>
 #include <algorithm>
@@ -28,7 +30,9 @@ namespace rally {
 			firstRun_ = false;
 			cfg.fullscreen = false;
 			cfg.windowW = 1280; cfg.windowH = 720;
-			if (auto_.hires || auto_.gallery) { cfg.windowW = 1920; cfg.windowH = 1080; cfg.msaa = true; cfg.showFps = false; cfg.particleQuality = 2; cfg.drawDistance = std::max(cfg.drawDistance, 600.0f); }
+			if (auto_.hires || auto_.gallery) { cfg.windowW = 1920; cfg.windowH = 1080; cfg.applyPreset(3); cfg.showFps = false; }
+			if (auto_.quality >= 0) cfg.applyPreset(auto_.quality);
+			if (auto_.effects >= 0) cfg.lightingEffects = auto_.effects != 0;
 		}
 		config_.title = "2Fast2Rally";
 		config_.version = PE_GAME_VERSION;
@@ -36,8 +40,9 @@ namespace rally {
 		config_.height = cfg.windowH;
 		config_.fullscreen = cfg.fullscreen;
 		config_.vsync = cfg.vsync;
-		config_.msaa = cfg.msaa;
-		config_.targetFps = cfg.vsync ? 0 : 240;
+		config_.msaa = cfg.antiAliasing == 2;
+		config_.targetFps = cfg.fpsLimit > 0 ? cfg.fpsLimit : cfg.vsync ? 0 : 240;
+		if (auto_.bench) { config_.vsync = false; config_.targetFps = 0; pe::drawStats::start(); }
 		config_.hidden = auto_.hidden;
 		config_.directInput = !auto_.hidden;   // wheels, pedals and shifters
 		config_.f11Fullscreen = false;         // frame() does it, and remembers
@@ -83,14 +88,15 @@ namespace rally {
 			sfx_.play(name, settings().effectsVolume * 0.8f, 0.03f);
 		});
 		if (!cars_.empty()) menuCarRender_.build(cars_[0]);
-		hostName_ = cfg.playerName;
-		joinAddress_ = cfg.lastJoinAddress;
+		if (cfg.lastJoinAddress != "127.0.0.1") joinAddress_ = cfg.lastJoinAddress;
+		hostPassword_ = joinPassword_ = auto_.password;
 		portText_ = std::to_string(cfg.port);
 
 		stageIndex_ = std::clamp(auto_.stage, 0, std::max(0, (int)stageDefs_.size() - 1));
 		carIndex_ = std::clamp(auto_.car, 0, std::max(0, (int)cars_.size() - 1));
 		weather_ = (Weather)std::clamp(auto_.weather, 0, 2);
 		timeOfDay_ = (TimeOfDay)std::clamp(auto_.timeOfDay, 0, 2);
+		arcadeDifficulty_ = std::clamp(auto_.difficulty, 0, (int)ArcadeDifficulty::Count - 1);
 
 		if (firstRun_) openScreen(Screen::HowToPlay);
 		if (auto_.gallery) { galleryScene_ = auto_.galleryPart; galleryStartScene(); }
@@ -102,23 +108,18 @@ namespace rally {
 					for (int k = 0; k < (int)eventStages_[e].size(); ++k) if (eventStages_[e][k] == stageIndex_) { career_.event = e; career_.eventStage = k; }
 				careerStartStage();
 			}
+			else if (auto_.arcade) startArcade(stageIndex_);
 			else startStage(stageIndex_, carIndex_, weather_, timeOfDay_, auto_.asNavigator ? Role::Navigator : Role::Driver, false);
 			run_.aiDriver = true;
 			if (auto_.audioDump) synth::startCapture();
 		}
 		else if (auto_.netHost) {
-			session_.host((uint16_t)cfg.port, "HostBot");
-			lobby_ = LobbyState{};
-			lobby_.hostName = "HostBot";
-			lobby_.stage = stageIndex_;
-			lobby_.car = carIndex_;
-			lobby_.hostReady = true;
-			openScreen(Screen::Lobby);
+			openScreen(Screen::HostMenu);
+			startHosting(auto_.online);
 		}
 		else if (auto_.netJoin) {
-			session_.join("127.0.0.1", (uint16_t)cfg.port, "NavBot");
-			joinStatus_ = "Connecting...";
 			openScreen(Screen::JoinMenu);
+			startJoin(auto_.joinTarget);
 		}
 		log::info("2Fast2Rally %s ready (%d stages, %d cars)", PE_GAME_VERSION, (int)stageDefs_.size(), (int)cars_.size());
 		return true;
@@ -150,7 +151,7 @@ namespace rally {
 	void Game::onShutdown() {
 		endStage();
 		session_.stop();
-		settings().save(kSettingsPath);
+		if (!auto_.automated()) settings().save(kSettingsPath);   // those bring their own graphics settings
 		menuCarRender_.unload();
 		dashRT_.destroy();
 		logo_.destroy();
@@ -163,6 +164,7 @@ namespace rally {
 		synth::shutdown();
 		world_.shutdown();
 		flat::shutdown();
+		shutdownScene();
 		ui::shutdown();
 	}
 
@@ -170,8 +172,33 @@ namespace rally {
 		Settings& cfg = settings();
 		setFullscreen(cfg.fullscreen);
 		setVsync(cfg.vsync);
-		config_.targetFps = cfg.vsync ? 0 : 240;
+		config_.targetFps = cfg.fpsLimit > 0 ? cfg.fpsLimit : cfg.vsync ? 0 : 240;
+		if (config_.width != cfg.windowW || config_.height != cfg.windowH) {
+			config_.width = cfg.windowW; config_.height = cfg.windowH;
+			if (!cfg.fullscreen) window().place(cfg.windowW, cfg.windowH);
+		}
 		audio::setMaster(cfg.masterVolume);
+	}
+
+	// Every frame of a --bench run; a summary goes in the log at the end.
+	void Game::benchFrame(float dt, double cpuSeconds) {
+		const pe::drawStats::Counts drawn = pe::drawStats::take();
+		if (screen_ != Screen::Stage || run_.phase != RunPhase::Running) return;
+		benchTimes_.push_back(dt);
+		benchCpu_ += cpuSeconds;
+		benchCalls_ += drawn.calls;
+		benchTriangles_ += (double)drawn.triangles;
+	}
+
+	void Game::logBench() {
+		if (benchTimes_.empty()) return;
+		std::sort(benchTimes_.begin(), benchTimes_.end());
+		const double n = (double)benchTimes_.size();
+		double total = 0;
+		for (float t : benchTimes_) total += t;
+		const float slow = benchTimes_[(size_t)((n - 1) * 0.99)];
+		log::info("bench: %dx%d frames=%.0f avg=%.1f fps (%.1f ms) slowest1%%=%.1f fps cpu=%.1f ms draws=%.0f triangles=%.0fk",
+			width(), height(), n, n / total, total / n * 1000, 1.0 / slow, benchCpu_ / n * 1000, benchCalls_ / n, benchTriangles_ / n / 1000);
 	}
 
 	void Game::takeScreenshot(const std::string& name) {
@@ -180,6 +207,7 @@ namespace rally {
 
 	void Game::openScreen(Screen s) {
 		screen_ = s;
+		if (s == Screen::MainMenu) cancelOnline();   // nothing there needs a partner
 		ui::resetFocus();
 	}
 
@@ -187,6 +215,7 @@ namespace rally {
 		Settings& cfg = settings();
 		if (!ui::typing()) input::update(dt);
 		pollNetwork();
+		pumpOnline(dt);
 
 		bool inStage = screen_ == Screen::Stage;
 		sfx_.setMusicVolume(cfg.musicVolume * (inStage || screen_ == Screen::Editor ? 0.0f : 1.0f));
@@ -204,9 +233,14 @@ namespace rally {
 		case Screen::Garage: screenGarage(dt); break;
 		default:
 			drawMenuBackground(dt);
+			{
+				const float in = 1.0f - anim::outCubic(ui::sinceOpened() / 0.35f);
+				if (in > 0.0f) ui::beginMotion({ -90 * ui::s() * in, 0 });
+			}
 			switch (screen_) {
 			case Screen::MainMenu: screenMainMenu(); break;
 			case Screen::SoloSetup: screenSoloSetup(); break;
+			case Screen::Arcade: screenArcadeSetup(); break;
 			case Screen::HostMenu: screenHostMenu(); break;
 			case Screen::JoinMenu: screenJoinMenu(); break;
 			case Screen::Lobby: screenLobby(); break;
@@ -216,6 +250,7 @@ namespace rally {
 			case Screen::Credits: screenCredits(); break;
 			default: break;
 			}
+			ui::endMotion();
 			break;
 		}
 		if (cfg.showFps) ui::text(std::to_string(fps()) + " FPS", pe::ui::screenSize().x - 10, 8, 20, ui::kGood, ui::Right);
@@ -265,8 +300,8 @@ namespace rally {
 		}
 		if (auto_.screens) {
 			// QA: visit every menu screen and screenshot it.
-			static const char* names[] = { "main", "solo", "host", "join", "lobby", "set_gfx", "set_audio", "set_controls", "set_game", "board", "howto", "credits", "editor" };
-			const int steps = 13;
+			static const char* names[] = { "main", "solo", "host", "join", "lobby", "set_gfx", "set_audio", "set_controls", "set_game", "board", "howto", "credits", "arcade", "arcade_board", "editor" };
+			const int steps = 15;
 			qaTimer_ += dt;
 			if (qaTimer_ > 0.9f) {
 				takeScreenshot("qa_" + std::to_string(qaStep_) + "_" + names[qaStep_] + ".png");
@@ -281,7 +316,9 @@ namespace rally {
 				case 9: openScreen(Screen::Leaderboard); break;
 				case 10: openScreen(Screen::HowToPlay); break;
 				case 11: openScreen(Screen::Credits); break;
-				case 12: editorOpen(0); break;
+				case 12: openScreen(Screen::Arcade); break;
+				case 13: boardKind_ = 1; openScreen(Screen::Leaderboard); break;
+				case 14: editorOpen(0); break;
 				}
 			}
 		}
@@ -295,8 +332,20 @@ namespace rally {
 			++autoShots_;
 			quit();
 		}
+		if (auto_.film && screen_ == Screen::Stage && autoTimer_ >= filmNext_ && filmShots_ < 60) {
+			float crowd = 1e9f;
+			for (float at : stage_.spectatorS) crowd = std::min(crowd, std::fabs(at - run_.progress - 14.0f));
+			const char* what = run_.phase == RunPhase::Countdown ? "start" : run_.phase == RunPhase::Finished ? "finish"
+				: run_.stageTime < 1.2 ? "go" : airTime_ > 0.15f ? "jump" : crowd < 8.0f ? "crowd" : nullptr;
+			if (what) {
+				char nm[96];
+				std::snprintf(nm, sizeof nm, "%s_film%02d_%s.png", auto_.shotPrefix.c_str(), filmShots_++, what);
+				takeScreenshot(nm);
+				filmNext_ = autoTimer_ + 0.35f;
+			}
+		}
 		if (auto_.selfTest && screen_ == Screen::Stage) {
-			if (run_.phase == RunPhase::Running && autoShots_ < 6 && run_.stageTime > 4.0 + autoShots_ * 18.0) {
+			if (!auto_.bench && run_.phase == RunPhase::Running && autoShots_ < 6 && run_.stageTime > 4.0 + autoShots_ * 18.0) {
 				static const int cams[] = { 0, 3, 1, 2, 0, 0 };
 				takeScreenshot(auto_.shotPrefix + "_" + std::to_string(autoShots_) + ".png");
 				++autoShots_;
@@ -309,7 +358,7 @@ namespace rally {
 				log::info("selftest: t=%.1f phase=%d s=%.0f/%.0f lat=%.1f speed=%.1f km/h gear=%d rpm=%.0f resets=%d pos=(%.0f,%.1f,%.0f) up=%.2f",
 					run_.stageTime, (int)run_.phase, run_.progress, stage_.finishS, run_.lateral, car_.speed() * 3.6f, car_.gear(), car_.rpm(), run_.resets, p.x, p.y, p.z, car_.up().y);
 			}
-			if (run_.phase == RunPhase::Finished && run_.finishedFor > 3.0f && rally_.active && rally_.index + 1 < rally_.count) {
+			if (run_.phase == RunPhase::Finished && run_.finishedFor > 5.0f && rally_.active && rally_.index + 1 < rally_.count) {
 				log::info("selftest: rally stage %d done time=%.2f total=%.2f resets=%d", rally_.index + 1, run_.finishTime, rally_.total, run_.resets);
 				rally_.index++;
 				autoShots_ = 0;
@@ -317,7 +366,7 @@ namespace rally {
 				startStage(rally_.stageAt(rally_.index), carIndex_, weather_, timeOfDay_, auto_.asNavigator ? Role::Navigator : Role::Driver, false);
 				run_.aiDriver = true;
 			}
-			else if ((run_.phase == RunPhase::Finished && run_.finishedFor > 3.0f) || autoTimer_ > auto_.timeLimit) {
+			else if ((run_.phase == RunPhase::Finished && run_.finishedFor > 5.0f) || autoTimer_ > auto_.timeLimit) {
 				if (run_.phase == RunPhase::Finished) takeScreenshot(auto_.shotPrefix + "_results.png");
 				if (careerMode_ && career_.car()) {
 					const CarCondition& cc = *career_.car();
@@ -327,8 +376,10 @@ namespace rally {
 					log::info("career: parts %s", worn.c_str());
 				}
 				if (rally_.active) log::info("selftest: rally done stages=%d total=%.2f", (int)rally_.stageTimes.size(), rally_.total);
+				if (arcadeMode_) logArcade();
 				if (auto_.hTest) log::info("selftest: htest shifts=%d stalls=%d", hTestShifts_, hTestStalls_);
 				log::info("selftest: damage %.0f%% (engine %.2f steer %.2f susp %.2f) lights=%d impacts=%d", car_.visual().damage * 100.0f, car_.engineDamage, car_.steeringDamage, car_.suspensionDamage, car_.lightsBroken, car_.impactCount);
+				logBench();
 				log::info("selftest: done finished=%d time=%.2f penalties=%.0f resets=%d cuts=%d notes=%d good=%d avgFps=%.0f minFps=%.0f",
 					run_.phase == RunPhase::Finished ? 1 : 0, run_.finishTime, run_.penalties, run_.resets, run_.cuts, (int)notes_.size(), run_.goodCalls,
 					fpsFrames_ / std::max(0.001, fpsTime_), fpsMin_);
@@ -341,14 +392,23 @@ namespace rally {
 				++autoShots_;
 				if (auto_.netJoin) navView_ = (navView_ + 2) % 4;
 			}
-			if (autoTimer_ > auto_.timeLimit || (run_.phase == RunPhase::Finished && run_.finishedFor > 4.0f)) {
+			if (autoTimer_ > auto_.timeLimit || (run_.phase == RunPhase::Finished && run_.finishedFor > 5.0f)) {
 				if (run_.phase == RunPhase::Finished) takeScreenshot(auto_.shotPrefix + (auto_.netHost ? "_host_results.png" : "_join_results.png"));
 				log::info("nettest: %s done phase=%d time=%.2f progress=%.0f good=%d late=%d early=%d missed=%d",
 					auto_.netHost ? "host" : "join", (int)run_.phase, run_.finishTime, run_.progress, run_.goodCalls, run_.lateCalls, run_.earlyCalls, run_.missedCalls);
 				quit();
 			}
 		}
-		if ((auto_.netHost || auto_.netJoin) && autoTimer_ > auto_.timeLimit + 30) quit();
+		if ((auto_.netHost || auto_.netJoin) && screen_ != Screen::Stage) {
+			// The lobby while it waits, or why there was no getting in.
+			if (auto_.netHost && screen_ == Screen::Lobby && qaStep_ == 0 && autoTimer_ > 1.5f) { qaStep_ = 1; takeScreenshot(auto_.shotPrefix + "_host_lobby.png"); }
+			bool gaveUp = !session_.active() && pending_ == Pending::None && autoTimer_ > 1.5f;
+			if (gaveUp || autoTimer_ > auto_.timeLimit + 30) {
+				log::info("nettest: %s never started: %s", auto_.netHost ? "host" : "join", joinStatus_.c_str());
+				takeScreenshot(auto_.shotPrefix + "_failed.png");
+				quit();
+			}
+		}
 		if (auto_.garageShots) {
 			// Staged garage: a wheel off on the bench, loose bolts, a few inspections.
 			static int step = -1;
@@ -412,6 +472,7 @@ namespace rally {
 					session_.sendStart(j);
 					run_.partnerLost = false;
 					run_.partnerLoaded = false;
+					snapshots_.clear();   // their packets may count from one again
 					if (run_.role == Role::Driver) { run_.phase = RunPhase::WaitingPartner; run_.waitTimer = 0; }
 					run_.paused = false;
 					setMessage(e.text + " rejoined", ui::kGood);
@@ -429,20 +490,29 @@ namespace rally {
 				lobby_.clientName.clear();
 				lobby_.clientReady = false;
 			}
+			else joinStatus_ = e.text;
 			if (screen_ == Screen::Stage && run_.online) {
 				run_.partnerLost = true;
 				run_.paused = run_.phase == RunPhase::Running || run_.phase == RunPhase::Countdown;
 				setMessage("Partner disconnected", ui::kBad, 4.0f);
 			}
 			else if (!host) {
-				joinStatus_ = "Disconnected from host.";
 				if (screen_ == Screen::Lobby) openScreen(Screen::JoinMenu);
 			}
 			break;
 		case NetEvent::Rejected:
 			joinStatus_ = e.text;
 			session_.stop();
-			if (screen_ != Screen::JoinMenu) openScreen(Screen::JoinMenu);
+			// Turned away while reconnecting: the stage is still there to be finished alone.
+			if (screen_ == Screen::Stage && run_.online) run_.partnerLost = true;
+			else if (screen_ != Screen::JoinMenu) openScreen(Screen::JoinMenu);
+			break;
+		case NetEvent::RelayReady:
+			if (screen_ == Screen::HostMenu) openHostedLobby();
+			break;
+		case NetEvent::RelayLost:
+			if (screen_ == Screen::HostMenu) { cancelOnline(); joinStatus_ = e.text; }   // never got a room
+			else relayLost_ = e.text;
 			break;
 		case NetEvent::Lobby:
 			if (!host) {
@@ -453,7 +523,7 @@ namespace rally {
 			break;
 		case NetEvent::LobbyRequest:
 			if (host) {
-				if (e.json.contains("ready")) lobby_.clientReady = e.json["ready"].get<bool>();
+				lobby_.clientReady = e.json.value("ready", false);
 				lobbyChanged();
 			}
 			break;

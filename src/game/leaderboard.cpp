@@ -20,6 +20,7 @@ namespace rally {
 					rec.time = r.value("time", 0.0);
 					rec.penalties = r.value("penalties", 0.0);
 					rec.resets = r.value("resets", 0);
+					rec.score = r.value("score", 0);
 					rec.driver = r.value("driver", "");
 					rec.navigator = r.value("navigator", "");
 					rec.car = r.value("car", "");
@@ -38,9 +39,11 @@ namespace rally {
 		nlohmann::json j = nlohmann::json::object();
 		for (auto& [stage, v] : table_) {
 			auto arr = nlohmann::json::array();
-			for (auto& r : v)
+			for (auto& r : v) {
 				arr.push_back({ {"time", r.time}, {"penalties", r.penalties}, {"resets", r.resets}, {"driver", r.driver},
 					{"navigator", r.navigator}, {"car", r.car}, {"date", r.date}, {"splits", r.splits} });
+				if (r.score > 0) arr.back()["score"] = r.score;
+			}
 			j[stage] = arr;
 		}
 		std::error_code ec;
@@ -59,10 +62,10 @@ namespace rally {
 	int Leaderboard::add(const std::string& stageId, const RunRecord& r) {
 		auto& v = table_[stageId];
 		v.push_back(r);
-		std::stable_sort(v.begin(), v.end(), [](const RunRecord& a, const RunRecord& b) { return a.time < b.time; });
+		std::stable_sort(v.begin(), v.end(), [](const RunRecord& a, const RunRecord& b) { return a.score != b.score ? a.score > b.score : a.time < b.time; });
 		int rank = 0;
 		for (int i = 0; i < (int)v.size(); ++i)
-			if (&v[i] != nullptr && v[i].time == r.time && v[i].date == r.date && v[i].driver == r.driver) { rank = i + 1; break; }
+			if (&v[i] != nullptr && v[i].time == r.time && v[i].score == r.score && v[i].date == r.date && v[i].driver == r.driver) { rank = i + 1; break; }
 		if (v.size() > 10) v.resize(10);
 		if (rank > 10) rank = 0;
 		save();

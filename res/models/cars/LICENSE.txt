@@ -1,0 +1,4 @@
+"Rally Cars Low Poly 3D Models" by Kayque Rotondo
+https://github.com/kayquer/rally-cars-low-poly-3d-models
+CC0 1.0 (public domain): https://creativecommons.org/publicdomain/zero/1.0/
+Prepared for the game by tools/importmodels.js.

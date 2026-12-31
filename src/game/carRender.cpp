@@ -1,9 +1,12 @@
 #include "game/carRender.h"
+#include "game/carInterior.h"
 #include "core/app.h"
 #include "game/world.h"
 #include "game/meshBuilder.h"
 #include "core/ui.h"
 #include "core/settings.h"
+#include "core/anim.h"
+#include "core/flat.h"
 #include "core/log.h"
 #include <pe/render/modelFile.h>
 #include <cmath>
@@ -97,19 +100,92 @@ namespace rally {
 			}
 		}
 
+		bool isDark(pe::Color c) { return std::max({ c.r, c.g, c.b }) < 80; }
+		Tex pickWheel(pe::Color c, pe::Vec3, pe::Vec3 n) {
+			if (!isDark(c)) return Tex::Metal;
+			return std::fabs(n.x) < 0.5f ? Tex::Tread : Tex::Plastic;   // the sidewall is plain rubber
+		}
+		// One material for a whole mesh.
+		PickTex only(Tex t) { return [t](pe::Color, pe::Vec3, pe::Vec3) { return t; }; }
+		bool same(pe::Color a, pe::Color b) { return a.r == b.r && a.g == b.g && a.b == b.b; }
+
 		pe::Color shade(pe::Color c, float k) {
 			return { (unsigned char)std::clamp(c.r * k, 0.0f, 255.0f), (unsigned char)std::clamp(c.g * k, 0.0f, 255.0f), (unsigned char)std::clamp(c.b * k, 0.0f, 255.0f), c.a };
 		}
 	}
 
+	namespace {
+		pe::Color tinted(pe::Color c, pe::Color by) {
+			return { (unsigned char)(c.r * by.r / 255), (unsigned char)(c.g * by.g / 255), (unsigned char)(c.b * by.b / 255), (unsigned char)(c.a * by.a / 255) };
+		}
+	}
+
 	void CarRenderer::unload() {
 		if (!built_) return;
-		for (pe::Model* m : { &modelBody_, &modelLower_, &modelWheel_ }) m->destroy();
-		atlas_.destroy();
 		modelMode_ = false;
-		for (pe::Mesh* m : { &body_, &cabin_, &glass_, &wheel_, &interior_, &crew_, &steering_, &headL_, &headR_, &pod_, &tail_, &numberQuad_, &clusterQuad_ }) m->destroy();
+		for (pe::Model* m : { &modelBody_, &modelLower_, &modelWheel_ }) m->destroy();
+		for (TexturedMesh* m : { &body_, &cabin_, &glass_, &wheel_, &interior_, &crew_, &steering_, &lit_, &headL_, &headR_, &pod_, &tail_,
+			&heads_[0], &heads_[1], &limb_, &gearLever_, &handbrake_, &bookPage_, &cracks_[0], &cracks_[1], &cracks_[2] }) m->destroy();
+		restBody_.clear();
+		restLower_.clear();
+		for (pe::Mesh* m : { &numberQuad_, &clusterQuad_ }) m->destroy();
 		numberRT_.destroy();
 		built_ = false;
+	}
+
+	bool CarRenderer::loadDentable(const std::string& path, pe::Model& model, std::vector<pe::MeshData>& rest) {
+		pe::ModelData data;
+		rest.clear();
+		if (!pe::loadModelData(path, data)) return false;
+		// Enough vertices to take a dent; the empty parts are left out, as create() would.
+		std::erase_if(data.parts, [](const pe::ModelData::Part& p) { return p.mesh.vertices.empty() || p.mesh.indices.empty(); });
+		for (auto& p : data.parts) {
+			subdivide(p.mesh, modelM_, 0.22f);
+			// Both headlights are one part: the left one's triangles first, so they can go out one by one.
+			if (p.material >= (int)data.materials.size() || data.materials[p.material].name != "Headlights") continue;
+			std::vector<uint32_t> left, right;
+			for (size_t i = 0; i + 2 < p.mesh.indices.size(); i += 3) {
+				const uint32_t* t = &p.mesh.indices[i];
+				pe::Vec3 sum{ 0.0f };
+				for (int k = 0; k < 3; ++k) sum += maths::at(modelM_, p.mesh.vertices[t[k]].position);
+				auto& side = sum.x > 0.0f ? left : right;
+				side.insert(side.end(), t, t + 3);
+			}
+			(&model == &modelBody_ ? leftHeadlight_ : leftHeadlightLower_) = (int)left.size();
+			left.insert(left.end(), right.begin(), right.end());
+			p.mesh.indices = std::move(left);
+		}
+		if (!model.create(data) || model.parts.size() != data.parts.size()) return false;
+		for (auto& p : data.parts) rest.push_back(std::move(p.mesh));
+		return true;
+	}
+
+	void CarRenderer::applyDents(const CarDents& dents, Bodywork which) {
+		CarDents& now = dents_[(int)which];
+		if (dents == now) return;
+		// A long scrape dents a little every frame: those wait for a few to add up.
+		int change = 0;
+		for (int i = 0; i < dent::Count; ++i) change = std::max(change, std::abs((int)dents.zone[i] - (int)now.zone[i]));
+		const auto time = std::chrono::steady_clock::now();
+		if (change < 16 && time - shapedAt_[(int)which] < std::chrono::milliseconds(200)) return;
+		shapedAt_[(int)which] = time;
+		now = dents;
+		const pe::Vec3 half = spec_.halfExtents;
+		const auto model = [&](pe::Model& m, const std::vector<pe::MeshData>& rest) {
+			pe::MeshData bent;
+			for (size_t i = 0; i < rest.size() && i < m.parts.size(); ++i) {
+				deform(rest[i], bent, dents, modelM_, half);
+				m.parts[i].mesh.stream(bent);
+			}
+		};
+		switch (which) {
+		case Bodywork::Model: model(modelBody_, restBody_); break;
+		case Bodywork::ModelLower: model(modelLower_, restLower_); break;
+		case Bodywork::Built: for (TexturedMesh* m : { &body_, &glass_, &headL_, &headR_, &pod_, &tail_ }) m->dent(dents, half); break;
+		case Bodywork::Cabin: cabin_.dent(dents, half); break;
+		case Bodywork::Cracks: for (TexturedMesh& m : cracks_) m.dent(dents, half); break;
+		default: break;
+		}
 	}
 
 	void CarRenderer::build(const CarSpec& spec) {
@@ -118,7 +194,9 @@ namespace rally {
 		const float W = spec.halfExtents.x, Hh = spec.halfExtents.y, Lz = spec.halfExtents.z;
 		const pe::Color bodyC = spec.bodyColor, stripe = spec.stripeColor, accent = spec.accentColor;
 		const pe::Color black = { 28, 28, 32, 255 }, glassC = { 40, 55, 70, 150 };
-		MeshBuilder body, glass, interior, crew, wheel, steer, hl, hr, pod, tail;
+		MeshBuilder body, glass, crew, wheel, hl, hr, pod, tail;
+		MeshBuilder heads[2], bookPage;
+		CabinMeshes cockpit;
 
 		// --- Body style ---
 		// Proportions and details per style; the physics box stays the same.
@@ -185,7 +263,7 @@ namespace rally {
 		if (!spec.model.empty()) {
 			const std::string base = "res/models/cars/" + spec.model;
 			std::ifstream in(base + ".json");
-			if (in && fileExists(base + "_body.obj") && fileExists("res/models/cars/atlas.png")) {
+			if (in && fileExists(base + "_body.glb")) {
 				try {
 					nlohmann::json j = nlohmann::json::parse(in);
 					auto f = [&](const char* k) { return j.at(k).get<float>(); };
@@ -198,8 +276,9 @@ namespace rally {
 					modelM_ = maths::move({ 0, wheelY - rM * sy, tz }) * maths::size({ sx, sy, sz });
 					auto Y = [&](float y) { return (y - rM) * sy + wheelY; };
 					auto Z = [&](float z) { return z * sz + tz; };
-					if (pe::loadModel(base + "_body.obj", modelBody_) && pe::loadModel(base + "_lower.obj", modelLower_)
-						&& pe::loadModel(base + "_wheel.obj", modelWheel_) && loadTexture(atlas_, "res/models/cars/atlas.png")) {
+					if (loadDentable(base + "_body.glb", modelBody_, restBody_) && loadDentable(base + "_lower.glb", modelLower_, restLower_)
+						&& pe::loadModel(base + "_wheel.glb", modelWheel_)) {
+						modelNumber_ = j.value("number", false);
 						modelMode_ = true;
 						modelWheelScale_ = sy;
 						belt = Y(f("belt"));
@@ -209,14 +288,17 @@ namespace rally {
 						sh.roofH = roofY - belt;
 						sh.frontSlope = std::max(0.3f, cabFront - Z(f("roofFront")));
 						sh.rearSlope = std::max(0.3f, Z(f("roofBack")) - cabBack);
+						const char* lampKeys[] = { "headlight", "taillight", "lamps" };
+						for (int i = 0; i < 3; ++i) {
+							modelLamps_[i] = {};
+							if (j.contains(lampKeys[i])) { const auto at = j[lampKeys[i]].get<std::vector<float>>(); modelLamps_[i] = maths::at(modelM_, pe::Vec3{ at.at(0), at.at(1), at.at(2) }); }
+						}
 						numberX_ = f("width") * 0.5f * sx;
 						numberY_ = belt - 0.3f;
 						numberZ_ = Z(0.0f) - 0.3f;
 					}
 					else {
 						log::warn("car model %s: could not load", spec.model.c_str());
-						for (pe::Model* m : { &modelBody_, &modelLower_, &modelWheel_ }) m->destroy();
-						atlas_.destroy();
 					}
 				}
 				catch (const std::exception& e) { log::warn("car model %s: %s", spec.model.c_str(), e.what()); }
@@ -249,7 +331,7 @@ namespace rally {
 				{ Lz, W - 0.1f, yb + 0.05f, belt - 0.32f, 0.1f },
 			};
 		}
-		pe::Color trim = { 45, 45, 50, 255 };
+		pe::Color trim = { 62, 62, 68, 255 };
 		pe::Color lowerTone = spec.livery == 1 ? accent : bodyC;   // two-tone livery
 		loft(body, nullptr, lower, [&](int band, int face, pe::Color& c, bool&) {
 			c = bodyC;
@@ -281,7 +363,7 @@ namespace rally {
 			if (band == 1 && face == 3) c = roofC;                     // roof
 			if (face == 7 || face == 0 || face == 6 || band < 0) c.a = 0; // no floor/caps: it sits on the hull
 		});
-		cabin_ = cabin.upload();
+		cabin_.build(cabin.data, only(Tex::Paint), 1.0f, true);
 
 		// --- Livery ---
 		switch (spec.livery) {
@@ -411,6 +493,7 @@ namespace rally {
 		}
 
 		// --- Lights ---
+		roundLights_ = sh.roundLights;
 		float lightY = belt - sh.noseDrop - 0.08f, lightZ = Lz - 0.02f;
 		pe::Color lampC = { 255, 250, 225, 255 };
 		auto discZ = [](MeshBuilder& mb, pe::Vec3 c, float r, pe::Color col) {
@@ -443,10 +526,19 @@ namespace rally {
 			hr.box({ -0.55f, lightY, lightZ }, { 0.16f, 0.06f, 0.03f }, lampC);
 			for (float sx : { 0.55f, -0.55f }) body.box({ sx, lightY, lightZ - 0.012f }, { 0.185f, 0.08f, 0.025f }, pe::Color{ 40, 40, 44, 255 }); // housings
 		}
+		lamp_ = { sh.quadLights ? 0.53f : sh.roundLights ? W * 0.62f : 0.55f, lightY, Lz + 0.03f };
 		float podY = sh.bullbar ? lightY + 0.05f : lightY + 0.16f, podZ = sh.bullbar ? Lz + 0.17f : Lz + 0.07f;
 		for (int i = 0; i < 4; ++i) {
 			float x = -0.45f + i * 0.3f;
 			discZ(pod, { x, podY, podZ + 0.01f }, 0.1f, pe::Color{ 255, 248, 220, 255 });
+		}
+		podAt_ = { 0, podY, podZ + 0.03f };
+		tailAt_ = { W * 0.72f, belt - 0.3f, -Lz - 0.02f };
+		// An imported body has its own.
+		if (modelMode_) {
+			if (modelLamps_[0].x > 0) lamp_ = modelLamps_[0] + pe::Vec3{ 0, 0, 0.05f };
+			if (modelLamps_[1].x > 0) tailAt_ = modelLamps_[1];
+			podAt_ = modelLamps_[2].z > 0 ? modelLamps_[2] + pe::Vec3{ 0, 0, 0.05f } : lamp_ * pe::Vec3{ 0, 1, 1 };
 		}
 		pod.box({ 0, podY, podZ - 0.03f }, { 0.58f, 0.1f, 0.015f }, black);
 		float tailY = belt - sh.tailDrop - 0.12f;
@@ -482,68 +574,19 @@ namespace rally {
 		};
 		const float floorY = std::max(yb + 0.12f, belt - 0.62f);
 		const float seatTop = std::max(belt - 0.4f, floorY + 0.12f);
-		const pe::Color seatC = { 25, 25, 30, 255 }, cageC = { 200, 200, 205, 255 };
-		const float wheelTilt = kWheelTilt;
 		const float clusterHalfH = 0.09f;
 		hubLocal_ = { 0.38f, eyeY - 0.30f, std::min(eyeZ + 0.46f, cabFront - 0.17f) };
 		clusterLocal_ = { 0.38f, eyeY - 0.275f, hubLocal_.z + 0.16f };
 		clusterLocal_.y = std::min(clusterLocal_.y, screenY(clusterLocal_.z) - clusterHalfH - 0.035f); // under the glass
 		const float dashTop = std::min(eyeY - 0.22f, belt + 0.03f);
 		const float dashBack = clusterLocal_.z + 0.03f, dashFront = std::max(cabFront - 0.01f, dashBack + 0.1f);
-		{
-			const float clusterTop = clusterLocal_.y + clusterHalfH;
-			interior.box({ 0, dashTop - 0.12f, (dashBack + dashFront) * 0.5f }, { W - 0.14f, 0.12f, (dashFront - dashBack) * 0.5f }, trim); // dashboard
-			// Binnacle round the gauges, with a short lip over them.
-			float binTop = clusterTop + 0.015f, binBot = dashTop - 0.02f;
-			interior.box({ 0.38f, (binTop + binBot) * 0.5f, clusterLocal_.z + 0.07f }, { 0.2f, std::max(0.02f, (binTop - binBot) * 0.5f), 0.04f }, trim);
-			interior.box({ 0.38f, binTop - 0.008f, clusterLocal_.z - 0.0075f }, { 0.2f, 0.008f, 0.0375f }, trim);
-			// Steering column, from the hub down into the dash.
-			pe::Vec3 dir = { 0, -std::sin(wheelTilt), std::cos(wheelTilt) };
-			pe::Vec3 cc = hubLocal_ + dir * 0.14f;
-			interior.boxTransformed({ 0.03f, 0.03f, 0.12f }, maths::move({ cc.x, cc.y, cc.z }) * maths::turnX(wheelTilt), pe::Color{ 35, 35, 38, 255 });
-		}
-		{
-			// Cabin tub: floor, door cards, firewall and rear bulkhead (the hull
-			// is open on top under the cabin so the footwell and seats show).
-			const float zc = (cabBack + cabFront) * 0.5f, hz = (cabFront - cabBack) * 0.5f;
-			interior.box({ 0, floorY - 0.015f, zc }, { W - 0.06f, 0.015f, hz }, pe::Color{ 30, 30, 34, 255 });
-			for (float sx : { 1.0f, -1.0f })
-				interior.box({ sx * (W - 0.085f), (floorY + belt + 0.01f) * 0.5f, zc }, { 0.025f, (belt + 0.01f - floorY) * 0.5f, hz - 0.02f }, trim);
-			interior.box({ 0, (floorY + belt) * 0.5f, cabFront - 0.015f }, { W - 0.06f, (belt - floorY) * 0.5f, 0.015f }, trim);
-			interior.box({ 0, (floorY + belt) * 0.5f, cabBack + 0.015f }, { W - 0.06f, (belt - floorY) * 0.5f, 0.015f }, trim);
-			// Transmission tunnel, gear lever and the hydraulic handbrake.
-			float tunTop = seatTop + 0.06f;
-			interior.box({ 0, (floorY + tunTop) * 0.5f, (eyeZ - 0.4f + dashBack) * 0.5f }, { 0.09f, (tunTop - floorY) * 0.5f, (dashBack - eyeZ + 0.4f) * 0.5f }, trim);
-			interior.box({ 0.04f, tunTop + 0.11f, eyeZ + 0.3f }, { 0.01f, 0.11f, 0.01f }, pe::Color{ 60, 60, 64, 255 });
-			interior.box({ 0.04f, tunTop + 0.23f, eyeZ + 0.3f }, { 0.028f, 0.028f, 0.028f }, pe::Color{ 20, 20, 22, 255 });
-			interior.boxTransformed({ 0.012f, 0.15f, 0.012f }, maths::move({ 0.13f, tunTop + 0.14f, eyeZ + 0.02f }) * maths::turnX(-0.35f), pe::Color{ 200, 40, 30, 255 });
-		}
-		{
-			// Headliner: only under the roof panel, not over the glass.
-			float hb = cabBack + sh.rearSlope + 0.04f, hf = cabFront - sh.frontSlope - 0.04f;
-			if (hf - hb > 0.1f) interior.box({ 0, roofY - 0.03f, (hb + hf) * 0.5f }, { W - 0.18f, 0.02f, (hf - hb) * 0.5f }, pe::Color{ 70, 70, 75, 255 });
-		}
-		// Roll-cage main hoop behind the seats, kept under the rear window.
-		const float hoopZ = eyeZ - 0.55f, hoopTop = std::min(roofY - 0.05f, rearY(hoopZ) - 0.04f);
-		// Box of half-size r round the segment a-b.
-		auto tube = [&](pe::Vec3 a, pe::Vec3 b, float r, pe::Color c) {
-			pe::Vec3 d = b - a, mid = (a + b) * 0.5f;
-			float hl = std::sqrt(d.x * d.x + d.z * d.z);
-			pe::Mat4 m = maths::turnY(std::atan2(d.x, d.z)) * maths::turnX(std::atan2(-d.y, hl));
-			interior.boxTransformed({ r, r, glm::length(d) * 0.5f }, maths::move({ mid.x, mid.y, mid.z }) * m, c);
-		};
-		for (float sx : { 1.0f, -1.0f }) {
-			// A-pillars: slim body-coloured posts along the windscreen corners.
-			tube({ sx * (W - 0.12f), belt + 0.03f, cabFront - 0.03f }, { sx * (W - 0.13f - sh.roofInset * 0.5f), roofY - 0.05f, cabFront - sh.frontSlope + 0.02f }, 0.022f, shade(bodyC, 0.85f));
-			interior.box({ sx * (W - 0.2f), (floorY + hoopTop) * 0.5f, hoopZ }, { 0.025f, (hoopTop - floorY) * 0.5f, 0.025f }, cageC);
-			// Bucket seats: cushion, bolsters and back.
-			float x = sx * 0.38f;
-			interior.box({ x, (floorY + seatTop) * 0.5f, eyeZ - 0.2f }, { 0.21f, (seatTop - floorY) * 0.5f, 0.24f }, seatC);
-			for (float bx : { 0.19f, -0.19f }) interior.box({ x + bx, seatTop + 0.04f, eyeZ - 0.2f }, { 0.03f, 0.05f, 0.22f }, seatC);
-			float backTop = std::min(eyeY + 0.04f, rearY(eyeZ - 0.52f) - 0.03f);
-			interior.box({ x, (seatTop + backTop) * 0.5f, eyeZ - 0.47f }, { 0.21f, (backTop - seatTop) * 0.5f, 0.05f }, seatC);
-		}
-		interior.box({ 0, hoopTop, hoopZ }, { W - 0.2f, 0.025f, 0.025f }, cageC);
+		buildCabin(spec, { W, belt, roofY, floorY, seatTop, eyeY, eyeZ, cabFront, cabBack, sh.frontSlope, sh.rearSlope, sh.roofInset,
+			dashTop, dashBack, dashFront, hubLocal_, clusterLocal_ }, cockpit, crew);
+		gearPivot_ = cockpit.gearPivot;
+		handbrakePivot_ = cockpit.handbrakePivot;
+		gearKnob_ = cockpit.gearKnob;
+		handGrip_ = cockpit.handGrip;
+		wheelRadius_ = cockpit.wheelRadius;
 		// Crew: driver on the left (+x), co-driver on the right, sat in the
 		// seats with their heads where the in-car cameras are.
 		pe::Color suit1 = accent, suit2 = shade(accent, 0.8f);
@@ -564,37 +607,75 @@ namespace rally {
 			pe::Color helmet = seat == 0 ? pe::Color{ 240, 240, 245, 255 } : stripe;
 			for (int k = 0; k < 8; ++k) {
 				pe::Vec3 a = ring[k], b = ring[(k + 1) % 8];
-				outwardQuad(crew, a, b, top, top, h, helmet);
-				outwardQuad(crew, a, b, bot, bot, h, helmet);
+				outwardQuad(heads[seat], a, b, top, top, h, helmet);
+				outwardQuad(heads[seat], a, b, bot, bot, h, helmet);
 			}
-			crew.box({ sx, hc - 0.01f, hzc + 0.115f }, { 0.09f, 0.04f, 0.02f }, pe::Color{ 20, 20, 25, 255 }); // visor
+			neck_[seat] = { sx, hc - r, hzc };
+			suit_[seat] = suit;
+			shoulderY_ = shoulder - 0.03f;
+			heads[seat].box({ sx, hc - 0.01f, hzc + 0.115f }, { 0.09f, 0.04f, 0.02f }, pe::Color{ 20, 20, 25, 255 }); // visor
 			if (seat == 1) crew.box({ sx, seatTop + 0.16f, eyeZ + 0.1f }, { 0.1f, 0.01f, 0.07f }, pe::Color{ 250, 250, 240, 255 }); // pace-note book
-		}
-		// Steering wheel (origin at hub, in the x-y plane).
-		{
-			int segs = 14;
-			float rr = 0.15f;
-			for (int k = 0; k < segs; ++k) {
-				float a0 = 2 * maths::kPi * k / segs, a1 = 2 * maths::kPi * (k + 1) / segs;
-				pe::Vec3 p0 = { std::cos(a0) * rr, std::sin(a0) * rr, 0 }, p1 = { std::cos(a1) * rr, std::sin(a1) * rr, 0 };
-				pe::Vec3 mid = (p0 + p1) * 0.5f;
-				float len = glm::distance(p0, p1) * 0.5f;
-				float ang = std::atan2(p1.y - p0.y, p1.x - p0.x);
-				pe::Mat4 m = maths::move({ mid.x, mid.y, mid.z }) * maths::turnZ(ang);
-				steer.boxTransformed({ len + 0.01f, 0.018f, 0.018f }, m, pe::Color{ 30, 30, 30, 255 });
+			if (seat == 1) {
+				bookSpine_ = { sx, seatTop + 0.173f, eyeZ + 0.1f };
+				bookPage.box(bookSpine_ + pe::Vec3{ -0.05f, 0, 0 }, { 0.047f, 0.0015f, 0.065f }, pe::Color{ 255, 255, 250, 255 });
 			}
-			// Three spokes (left, right, bottom) and a hub.
-			pe::Color spoke = { 48, 48, 52, 255 };
-			steer.box({ -rr * 0.5f, -0.01f, 0.008f }, { rr * 0.5f, 0.016f, 0.008f }, spoke);
-			steer.box({ rr * 0.5f, -0.01f, 0.008f }, { rr * 0.5f, 0.016f, 0.008f }, spoke);
-			steer.box({ 0, -rr * 0.5f, 0.008f }, { 0.018f, rr * 0.5f, 0.008f }, spoke);
-			steer.box({ 0, -0.01f, 0.016f }, { 0.035f, 0.035f, 0.016f }, pe::Color{ 28, 28, 30, 255 });
-			steer.box({ 0, rr, 0.005f }, { 0.012f, 0.02f, 0.02f }, pe::Color{ 230, 50, 40, 255 });
 		}
+		body_.build(body.data, [](pe::Color c, pe::Vec3, pe::Vec3) { return isDark(c) ? Tex::Plastic : Tex::Paint; }, 1.0f, true);
+		glass_.build(glass.data, only(Tex::Glass), 1.0f, true);
+		wheel_.build(wheel.data, pickWheel);
+		interior_.build(cockpit.solid.data, cockpit.pick);
+		lit_.build(cockpit.lit.data, only(Tex::Plastic));
+		// Helmets are painted; suits and harnesses are cloth.
+		crew_.build(crew.data, [&](pe::Color, pe::Vec3 p, pe::Vec3) { return p.y > eyeY - 0.18f ? Tex::Paint : Tex::Fabric; });
+		steering_.build(cockpit.steer.data, cockpit.pick);
+		for (int i = 0; i < 2; ++i) heads_[i].build(heads[i].data, only(Tex::Paint));
+		gearLever_.build(cockpit.gearLever.data, cockpit.pick);
+		handbrake_.build(cockpit.handbrake.data, cockpit.pick);
+		bookPage_.build(bookPage.data, only(Tex::Plastic));
+		limb_.build(pe::MeshData::cube(pe::Vec3(1.0f)), only(Tex::Fabric), 0.3f);
+		belt_ = belt;
+		seatZ_ = eyeZ;
+		cowl_ = { 0, belt + 0.07f, cabFront - 0.01f };
+		glassUp_ = { 0, roofY - belt - 0.05f, -sh.frontSlope };
+		lastVelocity_ = {}; leanSide_ = leanFront_ = pull_ = wiper_ = brakeGlow_ = 0;
+		lastGear_ = 1; shift_ = page_ = 1; leverOff_ = 0;
+		headL_.build(hl.data, only(Tex::Lens), 1.0f, true); headR_.build(hr.data, only(Tex::Lens), 1.0f, true);
+		pod_.build(pod.data, only(Tex::Lens), 1.0f, true); tail_.build(tail.data, only(Tex::Lens), 1.0f, true);
 
-		body_ = body.upload(); glass_ = glass.upload(); wheel_ = wheel.upload();
-		interior_ = interior.upload(); crew_ = crew.upload(); steering_ = steer.upload();
-		headL_ = hl.upload(); headR_ = hr.upload(); pod_ = pod.upload(); tail_ = tail.upload();
+		// Cracks: rays and rings round a few points of the windscreen.
+		{
+			const pe::Vec3 up = glassUp_, out = maths::unit(pe::Vec3{ 0, -up.z, up.y }) * 0.014f;
+			const float height = std::max(0.2f, glm::length(up));
+			const pe::Vec2 centres[3] = { { -0.28f, 0.45f }, { 0.34f, 0.6f }, { 0.02f, 0.3f } };
+			unsigned seed = 77u + (unsigned)spec.number;
+			const auto rnd = [&seed] { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / float(1 << 24); };
+			for (int k = 0; k < 3; ++k) {
+				MeshBuilder mb;
+				// On the glass: x across, y metres up from the middle of this star.
+				const auto on = [&](float x, float y) {
+					const float t = std::clamp(centres[k].y + y / height, 0.03f, 0.95f);
+					return cowl_ + pe::Vec3{ std::clamp(centres[k].x + x, -(W - 0.22f), W - 0.22f), 0, 0 } + up * t + out;
+				};
+				const auto line = [&](float x0, float y0, float x1, float y1, float thick) {
+					const float len = std::max(1e-4f, std::hypot(x1 - x0, y1 - y0)), nx = -(y1 - y0) / len * thick, ny = (x1 - x0) / len * thick;
+					mb.quad(on(x0 - nx, y0 - ny), on(x1 - nx, y1 - ny), on(x1 + nx, y1 + ny), on(x0 + nx, y0 + ny), pe::Color{ 225, 235, 240, 255 });
+				};
+				constexpr int rays = 9;
+				float px[rays], py[rays];
+				for (int i = 0; i < rays; ++i) {
+					const float a = (i + rnd() * 0.7f) * 2 * maths::kPi / rays, r = 0.12f + rnd() * 0.22f;
+					const float kink = a + (rnd() - 0.5f) * 0.5f;
+					const float mx = std::cos(kink) * r * 0.5f, my = std::sin(kink) * r * 0.5f;
+					line(0, 0, mx, my, 0.0028f);
+					line(mx, my, std::cos(a) * r, std::sin(a) * r, 0.0018f);
+					px[i] = mx; py[i] = my;
+				}
+				for (int i = 0; i < rays; ++i) if (rnd() < 0.75f) line(px[i], py[i], px[(i + 1) % rays], py[(i + 1) % rays], 0.0016f);
+				cracks_[k].build(mb.data, only(Tex::Plastic), 1.0f, true);
+			}
+		}
+		dents_.fill({});
+		shapedAt_.fill({});
 
 		// Door numbers.
 		numberRT_.fit(128, 128);
@@ -623,8 +704,187 @@ namespace rally {
 		built_ = true;
 	}
 
-	void CarRenderer::draw(World& world, const CarVisual& v, float dt, bool lampsOn, CarView view) {
+	void CarRenderer::moveCrew(const CarVisual& v, float dt) {
+		if (dt <= 0.0f) return;
+		clock_ += dt;
+		// Heads are thrown the other way from what the car does.
+		pe::Vec3 a = glm::inverse(v.rotation) * ((v.velocity - lastVelocity_) / dt);
+		lastVelocity_ = v.velocity;
+		if (glm::length(a) > 120.0f) a = {};   // put back on the road
+		leanSide_ = anim::follow(leanSide_, std::clamp(a.x * 0.022f, -0.32f, 0.32f), 9.0f, dt);
+		leanFront_ = anim::follow(leanFront_, std::clamp(-a.z * 0.018f, -0.22f, 0.22f), 9.0f, dt);
+		if (v.gear != lastGear_) { lastGear_ = v.gear; shift_ = 0; }
+		shift_ = std::min(1.0f, shift_ + dt / 0.4f);
+		page_ = std::min(1.0f, page_ + dt / 0.55f);
+		leverOff_ = v.shifterOff ? leverOff_ + dt : 0.0f;
+		pull_ = anim::follow(pull_, v.handbrake ? 1.0f : 0.0f, 14.0f, dt);
+		brakeGlow_ = anim::follow(brakeGlow_, v.brake > 0.1f ? 1.0f : 0.0f, 18.0f, dt);
+	}
+
+	// What moves inside: heads, arms, levers, the pace-note book and the wipers.
+	void CarRenderer::drawCabin(World& world, const CarVisual& v, const pe::Mat4& body, pe::Material& mat, int viewerSeat) {
+		const SurfaceTextures& tex = world.textures();
+		const auto about = [](pe::Vec3 pivot, const pe::Mat4& turn) { return maths::move(pivot) * turn * maths::move(-pivot); };
+		const auto limb = [&](pe::Vec3 a, pe::Vec3 b, float thick, pe::Color c) {
+			const pe::Vec3 d = b - a;
+			mat.color = c;
+			limb_.draw(tex, body * maths::move((a + b) * 0.5f) * maths::turnY(std::atan2(d.x, d.z)) * maths::turnX(std::atan2(-d.y, std::sqrt(d.x * d.x + d.z * d.z))) * maths::size({ thick, thick, glm::length(d) }), mat);
+		};
+		const pe::Color glove = { 40, 40, 44, 255 };
+		// Shoulder to hand by way of an elbow hanging out and down.
+		const auto arm = [&](int seat, float side, pe::Vec3 hand) {
+			const float x = seat == 0 ? 0.38f : -0.38f;
+			const pe::Vec3 shoulder = { x + side * 0.17f, shoulderY_, seatZ_ - 0.24f };
+			const pe::Vec3 elbow = (shoulder + hand) * 0.5f + pe::Vec3{ side * 0.06f, -0.11f, 0 };
+			limb(shoulder, elbow, 0.085f, suit_[seat]);
+			limb(elbow, hand, 0.07f, suit_[seat]);
+			limb(hand - pe::Vec3{ 0, 0.005f, 0.035f }, hand + pe::Vec3{ 0, 0.005f, 0.035f }, 0.075f, glove);
+		};
+
+		// Levers. The gear lever sits forward in odd gears, back in even ones.
+		const float push = std::sin(shift_ * maths::kPi), gate = v.gear == 0 ? 0.0f : (v.gear % 2) ? 0.16f : -0.16f;
+		const pe::Mat4 gearTurn = maths::turnX(gate * (1.0f - push) + 0.3f * push * (gate < 0 ? -1.0f : 1.0f));
+		const pe::Mat4 brakeTurn = maths::turnX(-0.45f * pull_);
+		mat.color = pe::Color{};
+		if (!v.shifterOff) gearLever_.draw(tex, body * about(gearPivot_, gearTurn), mat);
+		handbrake_.draw(tex, body * about(handbrakePivot_, brakeTurn), mat);
+
+		// Heads: thrown about by the car, the driver's turned into the corner, the
+		// co-driver's going between the book and the road.
+		const float glance = 0.32f * (0.5f + 0.5f * std::sin(clock_ * 0.9f)) + 0.2f * (1.0f - page_);
+		for (int seat = 0; seat < 2; ++seat) {
+			if (seat == viewerSeat) continue;
+			const pe::Mat4 turn = maths::turnZ(leanSide_) * maths::turnX(leanFront_ + (seat == 1 ? glance : 0.0f)) * maths::turnY(seat == 0 ? -v.steerAngle * 0.7f : 0.0f);
+			heads_[seat].draw(tex, body * about(neck_[seat], turn), mat);
+		}
+
+		// The driver's hands go round with the wheel until an arm would hide the dials, then it
+		// slides through them. The right one leaves it for the levers.
+		const float wheelAngle = v.steerInput * settings().wheelRotation * 0.5f * maths::kDegToRad, held = std::clamp(wheelAngle, -0.7f, 0.7f);
+		const pe::Mat4 rim = maths::move(hubLocal_) * maths::turnX(kWheelTilt) * maths::turnZ(held);
+		arm(0, 1.0f, maths::at(rim, { wheelRadius_, 0.03f, -0.02f }));
+		pe::Vec3 right = maths::at(rim, { -wheelRadius_, 0.03f, -0.02f });
+		if (!v.shifterOff) right = glm::mix(right, maths::at(maths::move(gearPivot_) * gearTurn, gearKnob_), anim::smooth(push * 1.4f));
+		right = glm::mix(right, maths::at(maths::move(handbrakePivot_) * brakeTurn, handGrip_), anim::smooth(pull_));
+		// A lever that has come off is held up to be looked at, then dropped on the tunnel.
+		if (v.shifterOff) {
+			mat.color = pe::Color{};
+			if (leverOff_ < 2.0f) {
+				right = { 0.16f, shoulderY_ + 0.05f, seatZ_ + 0.4f };
+				gearLever_.draw(tex, body * maths::move(right) * maths::turnZ(0.35f * std::sin(leverOff_ * 9.0f)) * maths::move(-(gearPivot_ + gearKnob_)), mat);
+			}
+			else gearLever_.draw(tex, body * maths::move(gearPivot_ + pe::Vec3{ -0.04f, 0.03f, 0.0f }) * maths::turnX(-maths::kPi * 0.5f) * maths::move(-gearPivot_), mat);
+		}
+		arm(0, -1.0f, right);
+
+		// The co-driver holds the book and turns a page for every call.
+		const float flip = anim::smooth(page_);
+		mat.color = pe::Color{};
+		if (page_ < 1.0f) bookPage_.draw(tex, body * about(bookSpine_, maths::turnZ(-maths::kPi * flip)), mat);
+		arm(1, 1.0f, bookSpine_ + pe::Vec3{ 0.1f, 0, -0.03f });
+		arm(1, -1.0f, bookSpine_ + pe::Vec3{ -0.1f, 0.12f * std::sin(flip * maths::kPi), -0.03f });
+
+		// Wipers, going while it rains or snows and finishing their stroke after.
+		const bool wet = world.env().precipitation;
+		const float stroke = 0.5f - 0.5f * std::cos(wiper_), angle = 0.06f + 1.55f * stroke;
+		const pe::Vec3 up = maths::unit(glassUp_), out = { 0, -up.z * 0.02f, up.y * 0.02f };
+		const float reach = std::min(0.5f, glm::length(glassUp_) * 0.82f);
+		if (wet || stroke > 0.001f) for (float x : { 0.08f, -0.55f }) {
+			const pe::Vec3 base = cowl_ + pe::Vec3{ x, 0, 0 } + out;
+			const pe::Vec3 way = pe::Vec3{ 1, 0, 0 } * std::cos(angle) + up * std::sin(angle);
+			limb(base, base + way * reach, 0.012f, pe::Color{ 20, 20, 22, 255 });
+		}
+		mat.color = pe::Color{};
+	}
+
+	CarLights CarRenderer::lights(const CarVisual& v) const {
+		const pe::Mat4 rot = glm::mat4_cast(v.rotation);
+		CarLights l;
+		l.right = maths::at(rot, pe::Vec3{ -1, 0, 0 });
+		l.ahead = maths::unit(maths::at(rot, pe::Vec3{ 0, -0.07f, 1 }));   // dipped
+		l.up = glm::cross(l.right, l.ahead);
+		const auto lamp = [&](pe::Vec3 local, int broken, float strength, Beam beam) {
+			return CarLights::Lamp{ v.position + maths::at(rot, dentedPoint(local, v.dents, spec_.halfExtents)), (v.lightsBroken & broken) ? 0.0f : strength, beam };
+		};
+		const Beam head = roundLights_ ? Beam::Round : Beam::Square;
+		l.lamps = { lamp(lamp_, 1, 0.7f, head), lamp({ -lamp_.x, lamp_.y, lamp_.z }, 2, 0.7f, head),
+			lamp(podAt_, 4, 0.55f, Beam::Spot), lamp({ 0, tailAt_.y, tailAt_.z - 0.1f }, 0, 0.05f + 0.13f * brakeGlow_, Beam::Tail) };
+		return l;
+	}
+
+	void CarRenderer::drawGlow(World& world, const CarVisual& v, const pe::Camera& cam) {
 		if (!built_) return;
+		const pe::Mat4 body = maths::move(v.position) * glm::mat4_cast(v.rotation);
+		const pe::Vec3 ahead = maths::at(glm::mat4_cast(v.rotation), pe::Vec3{ 0, 0, 1 });
+		const pe::Vec3 right = maths::unit(glm::cross(cam.target - cam.position, cam.up)), up(0, 1, 0);
+		const auto shine = [&](pe::Vec3 local, float facing, float size, pe::Color c, float strength) {
+			pe::Vec3 p = maths::at(body, dentedPoint(local, v.dents, spec_.halfExtents));
+			const pe::Vec3 to = maths::unit(cam.position - p);
+			strength *= anim::unit(glm::dot(to, ahead) * facing * 1.6f);
+			if (strength < 0.01f) return;
+			p += to * 0.3f;   // clear of the bodywork
+			c.a = (unsigned char)(255 * anim::unit(strength));
+			const pe::Vec3 x = right * size, y = up * size;
+			flat::quad(p - x - y, p + x - y, p + x + y, p - x + y, c);
+		};
+		const float lamps = std::min(1.0f, world.env().lampIntensity);
+		for (float side : { 1.0f, -1.0f }) {
+			shine({ side * tailAt_.x, tailAt_.y, tailAt_.z }, -1.0f, 0.2f + 0.16f * brakeGlow_, { 255, 40, 25, 255 }, 0.35f * lamps + 0.65f * brakeGlow_);
+			if (!(v.lightsBroken & (side > 0 ? 1 : 2))) shine({ side * lamp_.x, lamp_.y, lamp_.z }, 1.0f, 0.24f, { 255, 244, 214, 255 }, 0.6f * lamps);
+		}
+		flat::draw(&world.particleTexture(), true, false);
+	}
+
+	// Its lamps light up, or go dark when they are broken.
+	void CarRenderer::drawModel(World& world, pe::Model& model, const pe::Mat4& m, const CarVisual& v, bool lampsOn, pe::Color tint) {
+		for (const pe::Model::Part& part : model.parts) {
+			pe::Material& mat = model.materials[part.material];
+			mat.shader = &world.shader();
+			pe::Color c = tint;
+			float glow = 0.0f;
+			if (mat.name == "Taillights") glow = 0.3f * (lampsOn ? 1.0f : 0.0f) + 0.7f * brakeGlow_;
+			else if (mat.name == "Headlights" || mat.name == "Lamp") {
+				const int out = mat.name == "Lamp" ? v.lightsBroken & 4 : v.lightsBroken & 3;
+				if (out == 1 || out == 2) {
+					// One of the two: each in its own state.
+					const int left = &model == &modelBody_ ? leftHeadlight_ : leftHeadlightLower_, all = (int)(&model == &modelBody_ ? restBody_ : restLower_)[&part - model.parts.data()].indices.size();
+					for (int side : { 1, 2 }) {
+						const bool dark = out == side;
+						pe::Material one = mat;
+						one.color = dark ? pe::Color{ 45, 45, 45, 255 } : tinted(mat.color, c);
+						if (!dark && lampsOn) { world.setEmissive(1.0f); world.setGlow(1.0f); }
+						renderer().drawPart(part.mesh, side == 1 ? 0 : left, side == 1 ? left : all - left, m, one);
+						world.setEmissive(0.0f);
+						world.setGlow(0.0f);
+					}
+					continue;
+				}
+				if (out) c = { 45, 45, 45, 255 };
+				else if (lampsOn) glow = 1.0f;
+			}
+			if (glow > 0.0f) { world.setEmissive(glow); world.setGlow(glow); }
+			// Glass mirrors the most, paint much, tyres and rims a little.
+			world.setGloss(&model == &modelWheel_ ? 0.15f : mat.color.a < 255 ? 1.0f : 0.6f);
+			renderer().draw(part.mesh, m, mat, c);
+			world.setGloss(0.0f);
+			if (glow > 0.0f) { world.setEmissive(0.0f); world.setGlow(0.0f); }
+		}
+	}
+
+	void CarRenderer::draw(World& world, const CarVisual& v, float dt, bool lampsOn, CarView view, int viewerSeat) {
+		if (!built_) return;
+		moveCrew(v, dt);
+		// Only what is about to be drawn: reshaping takes a moment.
+		const float shattered = std::max(v.dents.front(), v.dents.at(dent::Roof) * 1.5f);   // the windscreen
+		if (!modelMode_) applyDents(v.dents, Bodywork::Built);
+		else applyDents(v.dents, view == CarView::Interior ? Bodywork::ModelLower : Bodywork::Model);
+		if (!modelMode_ || view == CarView::Interior) applyDents(v.dents, Bodywork::Cabin);
+		if (shattered > 0.25f) applyDents(v.dents, Bodywork::Cracks);
+		if (dt > 0.0f) {
+			const bool wet = world.env().precipitation;
+			if (wet || std::fmod(wiper_, 2 * maths::kPi) > 0.1f) wiper_ = std::fmod(wiper_ + dt * 5.0f, 2 * maths::kPi);
+			else wiper_ = 0;
+		}
 		pe::Mat4 bodyM = maths::move({ v.position.x, v.position.y, v.position.z }) * glm::mat4_cast(v.rotation);
 		pe::Material& mat = world.colorMaterial();
 		const pe::Texture& whiteTex = world.whiteTexture();
@@ -637,30 +897,41 @@ namespace rally {
 		if (modelMode_) {
 			// Imported body. From inside only the part below the window line is
 			// drawn - the greenhouse is the (inside-out) procedural cabin below.
-			mat.texture = &atlas_;
-			renderer().draw((view == CarView::Interior ? modelLower_ : modelBody_).parts[0].mesh, bodyM * modelM_, mat);
-			mat.texture = &whiteTex;
+			// From outside the crew show through its glass, so they come first.
+			if (view == CarView::Exterior) {
+				mat.color = pe::Color{};
+				crew_.draw(world.textures(), bodyM, mat);
+				drawCabin(world, v, bodyM, mat, viewerSeat);
+			}
+			drawModel(world, view == CarView::Interior ? modelLower_ : modelBody_, bodyM * modelM_, v, lampsOn, dirtTint);
+			mat.color = dirtTint;
 		}
-		else renderer().draw(body_, bodyM, mat);
+		else {
+			world.setGloss(0.6f);
+			body_.draw(world.textures(), bodyM, mat);
+			world.setGloss(0.0f);
+		}
 		if (view == CarView::Interior) {
 			// From inside, show the cabin shell's inner faces (roof, pillars).
 			renderer().setInsideOut(true);
 			mat.color = pe::Color{ 150, 150, 155, 255 };
 			world.setEmissive(0.35f);
-			renderer().draw(cabin_, bodyM, mat);
+			const Tex lining = Tex::Fabric;
+			cabin_.draw(world.textures(), bodyM, mat, &lining);
 			world.setEmissive(0.0f);
 			renderer().setInsideOut(false);
 			mat.color = dirtTint;
 		}
-		else if (!modelMode_) renderer().draw(cabin_, bodyM, mat);
+		else if (!modelMode_) cabin_.draw(world.textures(), bodyM, mat);
 
 		// Numbers on both doors.
-		{
+		if (!modelMode_ || !modelNumber_) {
 			mat.texture = &numberRT_.color();
 			mat.doubleSided = true;
 			for (float sx : { 1.0f, -1.0f }) {
 				float nx = modelMode_ ? numberX_ : spec_.halfExtents.x, ny = modelMode_ ? numberY_ : spec_.halfExtents.y - 0.1f, nz = modelMode_ ? numberZ_ : -0.25f;
-				pe::Mat4 m = maths::move({ sx * (nx + 0.012f), ny, nz }) * maths::size({ 1, 0.34f, sx > 0 ? -0.34f : 0.34f });
+				const pe::Vec3 at = dentedPoint({ sx * (nx + 0.012f), ny, nz }, v.dents, spec_.halfExtents);
+				pe::Mat4 m = maths::move(at) * maths::size({ 1, 0.34f, sx > 0 ? -0.34f : 0.34f });
 				renderer().draw(numberQuad_, bodyM * m, mat);
 			}
 			mat.doubleSided = false;
@@ -675,19 +946,21 @@ namespace rally {
 			bool front = i < 2, left = (i % 2) == 0;
 			pe::Vec3 mount = { left ? spec_.trackHalf : -spec_.trackHalf, spec_.mountY - v.wheelOffset[i], front ? spec_.frontAxleZ : spec_.rearAxleZ };
 			pe::Mat4 m = maths::turnX(spin_[i]);
-			if (front) m = maths::turnY(-v.steerAngle) * m;
+			const int corner[4] = { dent::FrontLeft, dent::FrontRight, dent::RearLeft, dent::RearRight };
+			const float bent = std::max(0.0f, v.dents.at(corner[i]) - 0.3f);
 			if (modelMode_) {
 				// The imported wheel is a left one; turn it round for the right side.
 				if (!left) m = m * maths::turnY(maths::kPi);
 				m = m * maths::size({ modelWheelScale_, modelWheelScale_, modelWheelScale_ });
 			}
+			// Camber, and toe at the back; the front also steers.
+			m = maths::turnZ((left ? 1.0f : -1.0f) * bent * 0.22f) * m;
+			if (front) m = maths::turnY(-v.steerAngle) * m;
 			m = maths::move({ mount.x, mount.y, mount.z }) * m;
 			if (modelMode_) {
-				mat.texture = &atlas_;
-				renderer().draw(modelWheel_.parts[0].mesh, bodyM * m, mat);
-				mat.texture = &whiteTex;
+				drawModel(world, modelWheel_, bodyM * m, v, false, pe::Color{});
 			}
-			else renderer().draw(wheel_, bodyM * m, mat);
+			else wheel_.draw(world.textures(), bodyM * m, mat);
 		}
 
 		// Lights: emissive when on; dark when broken. (An imported body has its own.)
@@ -697,39 +970,55 @@ namespace rally {
 		pe::Color lit = lampsOn ? pe::Color{ 255, 255, 255, 255 } : pe::Color{ 190, 190, 180, 255 };
 		pe::Color broken = { 40, 40, 40, 255 };
 		mat.color = (v.lightsBroken & 1) ? broken : lit;
-		renderer().draw(headL_, bodyM, mat);
+		headL_.draw(world.textures(), bodyM, mat);
 		mat.color = (v.lightsBroken & 2) ? broken : lit;
-		renderer().draw(headR_, bodyM, mat);
+		headR_.draw(world.textures(), bodyM, mat);
 		if (lampsOn) {
 			mat.color = (v.lightsBroken & 4) ? broken : lit;
-			renderer().draw(pod_, bodyM, mat);
+			pod_.draw(world.textures(), bodyM, mat);
 		}
 		mat.color = brakeOn ? pe::Color{ 255, 255, 255, 255 } : (lampsOn ? pe::Color{ 200, 120, 120, 255 } : pe::Color{ 120, 60, 60, 255 });
-		renderer().draw(tail_, bodyM, mat);
+		tail_.draw(world.textures(), bodyM, mat);
 		world.setEmissive(0.0f);
 		}
 
-		// Interior + crew (an imported body hides them behind opaque windows).
+		// Interior + crew (an imported body has its own seats, and its crew are drawn already).
 		mat.color = pe::Color{};
 		world.setEmissive(view == CarView::Interior ? 0.15f : 0.0f); // the roof shades the cabin; keep it readable
 		if (!modelMode_ || view == CarView::Interior) {
-		renderer().draw(interior_, bodyM, mat);
-		renderer().draw(crew_, bodyM, mat);
+		interior_.draw(world.textures(), bodyM, mat);
+		world.setEmissive(0.9f);
+		lit_.draw(world.textures(), bodyM, mat);
+		world.setEmissive(view == CarView::Interior ? 0.15f : 0.0f);
+		crew_.draw(world.textures(), bodyM, mat);
 		{
 			pe::Vec3 hub = hubLocal_;
 			// +steer = right = clockwise for the driver; turns as far as the real wheel (1:1).
 			float wheelAngle = v.steerInput * settings().wheelRotation * 0.5f * maths::kDegToRad;
 			pe::Mat4 m = maths::turnX(kWheelTilt) * maths::turnZ(wheelAngle);
 			m = maths::move({ hub.x, hub.y, hub.z }) * m;
-			renderer().draw(steering_, bodyM * m, mat);
+			steering_.draw(world.textures(), bodyM * m, mat);
+			drawCabin(world, v, bodyM, mat, viewerSeat);
 		}
 		}
 		world.setEmissive(0.0f);
 
+		// A cracked windscreen, seen from either side.
+		if (shattered > 0.25f) {
+			mat.color = pe::Color{};
+			mat.doubleSided = true;
+			world.setEmissive(0.45f);
+			for (int k = 0; k < 3; ++k) if (shattered > 0.25f + 0.28f * k) cracks_[k].draw(world.textures(), bodyM, mat);
+			world.setEmissive(0.0f);
+			mat.doubleSided = false;
+		}
+
 		// Glass last (translucent). Skipped from inside so the view is clear.
 		if (view == CarView::Exterior && !modelMode_) {
 			mat.color = pe::Color{};
-			renderer().draw(glass_, bodyM, mat);
+			world.setGloss(1.0f);
+			glass_.draw(world.textures(), bodyM, mat);
+			world.setGloss(0.0f);
 		}
 	}
 

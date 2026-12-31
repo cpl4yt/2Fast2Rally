@@ -4,7 +4,7 @@ First person rally co-op.
 A co-op rally game: **one player drives, the other navigates.** The navigator
 has the pace notes and the stage map; the driver only sees what the navigator
 calls. Built in C++ on The Prarie Engine 1.0 (SDL3, OpenGL), with pieces from Prairie
-(rigid-body physics, ENet networking, build setup, tree/rock models).
+(rigid-body physics, ENet networking, build setup).
 
 **Version 1.0.0** - 25 stages in 5 rally events, 3 cars (AWD / RWD / FWD), gravel / tarmac / snow / mixed, clear / overcast / rain, day / dusk / night, single stages or a full rally, steering-wheel force feedback and gamepad rumble.
 
@@ -18,19 +18,25 @@ Main menu -> **Solo**. Pick *Single stage* or *Rally event* (5 stages back to ba
 - **Navigator** - an AI drives; you practise calling the notes on time.
 
 ### Co-op (2 players)
-1. One player picks **Host Co-op** and creates a lobby. The screen lists the
-   IP addresses to give to your partner (UDP port **27420** by default).
-2. The other picks **Join Co-op**, types that address and joins.
+1. One player picks **Host Co-op** and creates a lobby. With **Host online** on
+   (the default) the lobby shows a **room code** to give to your partner.
+2. The other picks **Join Co-op** and types that code, or picks the room from
+   **Online rallies**.
 3. The host chooses the stage, car, weather and who drives (**Swap Driver /
    Navigator**). Both press **I'm ready**, then the host presses **START STAGE**.
 
-Playing over the internet: the host forwards **UDP 27420** on their router, or
-both players join the same VPN (Tailscale, ZeroTier, WireGuard) and use the
-VPN address. Windows may ask to allow 2Fast2Rally through the firewall the
+Online, both players connect out to a relay server, so nobody has to open a port.
+A room can have a **password**, and with **Show in Online rallies** off only people
+with the code can find it.
+
+Without the relay: switch **Host online** off. The host screen then lists the IP
+addresses to join (UDP port **27420** by default). That works on the same network,
+over a VPN (Tailscale, ZeroTier, WireGuard), or with the port forwarded on the
+host's router. Windows may ask to allow 2Fast2Rally through the firewall the
 first time you host - allow it on private networks.
 
-If the connection drops mid-stage the game pauses. The navigator can press
-**Reconnect**; the driver can keep waiting or **continue with the AI co-driver**.
+If the connection drops mid-stage the game pauses. Whoever joined can press
+**Reconnect** while the host waits; the driver can also **continue with the AI co-driver**.
 
 ### Controls (rebind everything in Settings -> Controls)
 
@@ -94,7 +100,7 @@ in the folder next to this one (or `-DPRARIE_ENGINE_DIR=...`). The output is
 
 Release zip: `package.bat` produces `dist\2Fast2Rally-v<version>-win64.zip` (version set in `package.bat`, matching `CMakeLists.txt`).
 
-Linux/macOS: `cmake -S . -B build && cmake --build build` (not tried since the move to engine 1.0).
+Linux/macOS: `cmake -S . -B build && cmake --build build` (needs libcurl; not tried since the move to engine 1.0).
 
 ## Career
 Main menu -> **Career**. You get a used car and some money; the garage is where you keep it alive.
@@ -124,10 +130,18 @@ Save file: `saves/career.json`.
 2Fast2Rally.exe --selftest --stage 0 --car 0 [--weather 0-2] [--time 0-1] [--navigator] --shots NAME
 2Fast2Rally.exe --nettest-host --stage 2 --shots host     (then, separately)
 2Fast2Rally.exe --nettest-join --shots join
+2Fast2Rally.exe --nettest-host --online --shots host     (through a relay; the room code is in logs/host.log)
+2Fast2Rally.exe --nettest-join --join CODE --shots join
 2Fast2Rally.exe --menushot --shots menu
 2Fast2Rally.exe --selftest --rally --car 2 --shots rally   (AI drives the full rally)
 2Fast2Rally.exe --screens                                (screenshots every menu screen)
 ```
+`--password P`, `--unlisted`, `--relay-address HOST[:PORT]` and `--list-url URL` change how it goes online
+(the last two also work in the normal game, and as `relayAddress` / `listUrl` in `settings.json`).
+For a local relay: `RestaurantSimulator --relay --port 9961`.
+Add `--film` to a `--selftest` for a run of screenshots through the start, jumps, crowds and finish.
+Add `--bench` to a `--selftest` to log the average and slowest frame rates (no screenshots, V-Sync or limit),
+and `--quality 0-3` (Low to Ultra) to pick the graphics preset. `--damage 0-100` starts with a dented car.
 Add `--hidden` for no window and no sound. The AI drives a full stage, writes `logs/NAME.log` (progress, speed, FPS) and
 screenshots, then exits. Crashes write `logs/crash-*.txt` with a stack trace.
 
@@ -138,14 +152,15 @@ src/core/   physicsEngine (from Prairie), audioSynth, input, settings, ui, noise
             renderer, sound, networking, force feedback, log and crash reports are the engine's
 src/game/   vehicle (raycast suspension + tyre model), stage (spline road, terrain,
             props), stageGen, paceNotes, voice, sfx, world (renderer), carRender,
-            particles, tyreMarks, session (co-op protocol), leaderboard, game* (screens), editor
-res/        models & textures (from Prairie), stages, cars, voice clips, fonts
+            particles, tyreMarks, scenery (trees, rocks and bushes), damage (dents), session (co-op protocol), serverList (online
+            list), gameOnline (hosting and joining), leaderboard, game* (screens), editor
+res/        models & textures, stages, cars, voice clips, fonts
 ```
 
 ## Known limitations
 - Until recordings are added (see `ASSETS.md`), the co-driver voice is text-to-speech and the car sounds are synthesised.
-- Online play is direct IP only: no matchmaking or relay server yet.
-- Car models are procedural low-poly.
+- Online play needs the relay server and the website's server list to be up; direct IP works without them.
+- The cockpit and crew are procedural low-poly.
 - Force feedback needs a DirectInput FFB wheel (Logitech, Thrustmaster, Fanatec...); the game takes exclusive FFB control while running.
 
 See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.

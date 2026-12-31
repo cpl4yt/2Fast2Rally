@@ -54,6 +54,12 @@ namespace rally::ui {
 	enum class SoundEvent { Select, Move, Back };
 	void setSoundHook(std::function<void(SoundEvent)> fn);
 
+	// Everything drawn between these is moved and scaled about `pivot` (in pixels).
+	// Where the mouse has to click doesn't move with it. They don't nest.
+	void beginMotion(pe::Vec2 offset, float scale = 1.0f, pe::Vec2 pivot = pe::Vec2(0.0f));
+	void endMotion();
+	float sinceOpened();          // seconds since resetFocus()
+
 	// Small helpers.
 	std::string formatTime(double seconds, bool sign = false);
 }

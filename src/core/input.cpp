@@ -153,6 +153,8 @@ namespace rally::input {
 		state.shiftDown = keyPressed(Action::ShiftDown) || padPressed(Action::ShiftDown);
 		state.ignition = keyPressed(Action::Ignition) || padPressed(Action::Ignition);
 
+		state.nitro = keyDown(Action::Nitro) || padDown(Action::Nitro);
+
 		// H-pattern.
 		state.hGear = -2;
 		static const Action gears[] = { Action::Gear1, Action::Gear2, Action::Gear3, Action::Gear4, Action::Gear5, Action::Gear6 };

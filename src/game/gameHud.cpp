@@ -1,8 +1,10 @@
 #include "game/game.h"
+#include <pe/net/relayProtocol.h>
 #include "core/app.h"
 #include "core/input.h"
 #include "core/ui.h"
 #include "core/audio.h"
+#include "core/anim.h"
 #include <cmath>
 #include <algorithm>
 #include <cstdio>
@@ -99,29 +101,120 @@ namespace rally {
 		if (!mods.empty()) ui::text(mods, r.x + r.width * 0.5f, r.y + s * 0.74f, s * 0.15f, fade(ui::kAccent, alpha), ui::Center);
 	}
 
+	// Once a frame while a stage is open, before anything of the HUD is drawn.
+	void Game::updateHudMotion(float dt) {
+		const CarVisual& v = displayCar();
+		HudMotion& h = hud_;
+		h.age += dt;
+		run_.messageAge += dt;
+		if (v.gear != h.gear) { h.gear = v.gear; h.gearPop = 1.0f; }
+		h.gearPop = std::max(0.0f, h.gearPop - dt * 4.0f);
+		if (run_.penalties > h.penalties) h.penaltyFlash = 1.0f;
+		h.penalties = run_.penalties;
+		h.penaltyFlash = std::max(0.0f, h.penaltyFlash - dt * 0.9f);
+		if (run_.impactSeq != h.seenImpact) { h.seenImpact = run_.impactSeq; h.hit = std::max(h.hit, run_.impactStrength); }
+		h.hit = std::max(0.0f, h.hit - dt * 1.8f);
+		h.speedLines = anim::follow(h.speedLines, std::max(arcadeMode_ ? arcadeHud_.boost : 0.0f, anim::unit((glm::length(v.velocity) - 27.0f) / 20.0f)), 3.0f, dt);
+		if (run_.phase == RunPhase::Running) h.goAge = h.goAge < 0 ? 0.0f : h.goAge + dt;
+
+		// Notes glide along the row as the ones before them go.
+		int slot = 0;
+		for (int idx : run_.hudNotes) {
+			if (slot >= 3) break;
+			auto it = std::find_if(h.notes.begin(), h.notes.end(), [&](const auto& n) { return n.first == idx; });
+			if (it == h.notes.end()) { h.notes.push_back({ idx, NoteMotion{ slot + 1.0f, 0, 0 } }); it = h.notes.end() - 1; }
+			it->second.slot = anim::follow(it->second.slot, (float)slot, 12.0f, dt);
+			it->second.age += dt;
+			++slot;
+		}
+		for (auto& [idx, m] : h.notes) if (std::find(run_.hudNotes.begin(), run_.hudNotes.end(), idx) == run_.hudNotes.end()) m.leave += dt * 4.0f;
+		h.notes.erase(std::remove_if(h.notes.begin(), h.notes.end(), [](const auto& n) { return n.second.leave >= 1.0f; }), h.notes.end());
+	}
+
+	// Three reds come on one by one, then all go green.
+	void Game::drawStartLights() {
+		const bool counting = run_.phase == RunPhase::Countdown;
+		if (!counting && (hud_.goAge < 0 || hud_.goAge > 1.1f)) return;
+		const float s = ui::s();
+		const pe::Vec2 screen = pe::ui::screenSize();
+		const float drop = counting ? anim::outBack((3.6f - run_.countdown) / 0.4f) : 1.0f - anim::smooth((hud_.goAge - 0.6f) / 0.5f);
+		if (drop <= 0.0f) return;
+		const float r = 24 * s, gap = 70 * s, y = screen.y * 0.5f + 10 * s - (1.0f - drop) * 60 * s;
+		shapes::rounded({ screen.x * 0.5f - gap - r - 16 * s, y - r - 12 * s, (gap + r + 16 * s) * 2, (r + 12 * s) * 2 }, 0.5f, fade(pe::Color{ 12, 13, 16, 230 }, drop));
+		for (int i = 0; i < 3; ++i) {
+			const pe::Vec2 c = { screen.x * 0.5f + (i - 1) * gap, y };
+			const float since = counting ? (3 - i) - run_.countdown : hud_.goAge;
+			const bool lit = since >= 0.0f;
+			const pe::Color on = counting ? pe::Color{ 255, 45, 35, 255 } : pe::Color{ 60, 235, 100, 255 };
+			if (lit) for (int k = 3; k > 0; --k) pe::ui::canvas().circle(c, r * (1.0f + k * 0.22f * (1.0f + anim::unit(1.0f - since * 3.0f))), fade(pe::Color{ on.r, on.g, on.b, 38 }, drop));
+			pe::ui::canvas().circle(c, r, fade(lit ? on : pe::Color{ 52, 24, 24, 255 }, drop));
+			if (lit) pe::ui::canvas().circle(c - pe::Vec2(r * 0.3f), r * 0.24f, fade(pe::Color{ 255, 255, 255, 130 }, drop));
+		}
+	}
+
 	void Game::drawHud() {
 		Settings& cfg = settings();
 		(void)cfg;
-		if (run_.role == Role::Driver) drawDriverHud();
-		else drawNavigatorHud();
-
 		float s = ui::s();
 		int W = pe::ui::screenSize().x, H = pe::ui::screenSize().y;
+		const float motion = cfg.headMovement;   // people who turned that down don't want these either
+		if (hud_.speedLines * motion > 0.02f && !cockpitCluster() && !run_.paused && run_.phase == RunPhase::Running) {
+			// Streaks rushing outward at the edges of the screen.
+			const pe::Vec2 c = { W * 0.5f, H * 0.5f };
+			const float half = glm::length(c);
+			for (int i = 0; i < 34; ++i) {
+				const float a = i * 2.39996f, speed = 1.3f + (i * 7 % 11) * 0.11f;
+				const float t = std::fmod(hud_.age * speed + i * 0.37f, 1.0f);
+				const pe::Vec2 way = { std::cos(a), std::sin(a) };
+				const float from = half * (0.62f + 0.4f * t), len = half * (0.05f + 0.1f * t);
+				shapes::line(c + way * from, c + way * (from + len), (1.0f + 1.5f * t) * s, pe::Color{ 255, 255, 255, (unsigned char)(70 * std::min(1.0f, motion) * hud_.speedLines * std::sin(t * maths::kPi)) });
+			}
+		}
+		if (hud_.hit > 0.0f) {
+			const pe::Color red = { 230, 40, 30, (unsigned char)(170 * hud_.hit) }, none = { 230, 40, 30, 0 };
+			const float e = H * 0.16f;
+			shapes::gradientV({ 0, 0, (float)W, e }, red, none);
+			shapes::gradientV({ 0, H - e, (float)W, e }, none, red);
+			shapes::gradientH({ 0, 0, e, (float)H }, red, none);
+			shapes::gradientH({ W - e, 0, e, (float)H }, none, red);
+		}
+
+		if (run_.role == Role::Driver) drawDriverHud();
+		else drawNavigatorHud();
 		if (run_.messageTimer > 0) {
+			// Opens out from the middle, the words pop, then it lifts away.
 			float a = std::min(1.0f, run_.messageTimer * 2.0f);
+			const float open = anim::outCubic(run_.messageAge / 0.22f), size = 40 * s * (0.6f + 0.4f * anim::outBack(run_.messageAge / 0.35f));
+			const float y = H * 0.22f - (1.0f - a) * 24 * s;
 			pe::Vec2 sz = ui::measure(run_.message, 40 * s);
-			pe::ui::canvas().rect(shapes::pixels(W * 0.5f - sz.x * 0.5f - 20 * s, H * 0.22f - 8 * s, sz.x + 40 * s, sz.y + 16 * s), fade(pe::Color{ 15, 15, 18, 200 }, a));
-			ui::text(run_.message, W * 0.5f, H * 0.22f, 40 * s, fade(run_.messageColor, a), ui::Center);
+			const float bw = (sz.x + 40 * s) * open;
+			pe::ui::canvas().rect(shapes::pixels(W * 0.5f - bw * 0.5f, y - 8 * s, bw, sz.y + 16 * s), fade(pe::Color{ 15, 15, 18, 200 }, a));
+			pe::ui::canvas().rect(shapes::pixels(W * 0.5f - bw * 0.5f, y + sz.y + 8 * s, bw, 3 * s), fade(run_.messageColor, a));
+			ui::text(run_.message, W * 0.5f, y + (40 * s - size) * 0.5f, size, fade(run_.messageColor, a * open), ui::Center);
 		}
 		if (run_.phase == RunPhase::Countdown || run_.phase == RunPhase::WaitingPartner) drawCountdown();
+		drawStartLights();
 		if (run_.online) {
 			char buf[96];
-			std::snprintf(buf, sizeof buf, "%s  %s  |  %u ms", run_.role == Role::Driver ? "Navigator:" : "Driver:", session_.partnerName().c_str(), session_.ping());
+			std::snprintf(buf, sizeof buf, "%s  %s  |  %s", run_.role == Role::Driver ? "Navigator:" : "Driver:", session_.partnerName().c_str(), session_.pingText().c_str());
 			ui::text(buf, W - 16 * s, H - 34 * s, 22 * s, run_.partnerLost ? ui::kBad : ui::kTextDim, ui::Right);
 		}
 		if (debugOverlay_) drawDebug();
-		if (run_.phase == RunPhase::Finished && run_.finishedFor > 2.5f) drawResults();
-		else if (run_.paused) drawPauseMenu();
+		if (run_.phase == RunPhase::Finished && run_.finishedFor > 2.5f) {
+			const float t = run_.finishedFor - 2.5f;
+			pe::ui::canvas().rect({ 0, 0, (float)W, (float)H }, pe::Color{ 0, 0, 0, (unsigned char)(150 * anim::unit(t / 0.4f)) });
+			ui::beginMotion({ 0, (1.0f - anim::outCubic(t / 0.5f)) * H * 0.5f }, 0.8f + 0.2f * anim::outBack(t / 0.5f), { W * 0.5f, H * 0.5f });
+			if (arcadeMode_) drawArcadeResults();
+			else drawResults();
+			ui::endMotion();
+		}
+		else if (run_.paused) {
+			const float t = ui::sinceOpened();
+			pe::ui::canvas().rect({ 0, 0, (float)W, (float)H }, pe::Color{ 0, 0, 0, (unsigned char)(140 * anim::unit(t / 0.2f)) });
+			ui::beginMotion({ 0, 0 }, 0.75f + 0.25f * anim::outBack(t / 0.3f), { W * 0.5f, H * 0.5f });
+			drawPauseMenu();
+			ui::endMotion();
+		}
 	}
 
 	void Game::drawCountdown() {
@@ -134,12 +227,19 @@ namespace rally {
 		int sec = (int)std::ceil(run_.countdown);
 		std::string t = sec > 3 ? "READY" : std::to_string(sec);
 		float frac = run_.countdown - std::floor(run_.countdown);
-		float size = (sec > 3 ? 90 : 160) * s * (0.85f + 0.3f * frac);
-		ui::text(t, W * 0.5f, H * 0.3f - size * 0.5f, size, sec > 3 ? ui::kText : ui::kAccent, ui::Center, true);
+		// Each number lands with a bounce, sending a ring outward.
+		float size = (sec > 3 ? 90 : 160) * s * (1.9f - 0.9f * anim::outBack((1.0f - frac) / 0.35f));
+		if (sec <= 3) {
+			const float out = anim::outCubic((1.0f - frac) / 0.8f), r = (70 + 130 * out) * s;
+			shapes::ring({ W * 0.5f, H * 0.3f }, r - 7 * s * (1.0f - out) - 1, r, fade(ui::kAccent, 0.8f * (1.0f - out)));
+		}
+		ui::text(t, W * 0.5f, H * 0.3f - 12 * s - size * 0.5f, size, fade(sec > 3 ? ui::kText : ui::kAccent, std::min(1.0f, frac * 4.0f + (sec > 3 ? 1.0f : 0.0f))), ui::Center, true);
 		ui::text(stage_.def.name, W * 0.5f, H * 0.3f + 90 * s, 34 * s, ui::kText, ui::Center);
 		std::string sub = std::string(weatherName(weather_)) + "  |  " + timeOfDayName(timeOfDay_) + "  |  " + cars_[carIndex_].name;
 		ui::text(sub, W * 0.5f, H * 0.3f + 132 * s, 24 * s, ui::kTextDim, ui::Center);
-		if (run_.role == Role::Driver)
+		if (arcadeMode_)
+			ui::text("Drive: W A S D   Nitro: Left Shift   Drift: Space   Reset: R   Camera: C", W * 0.5f, H * 0.9f, 22 * s, ui::kTextDim, ui::Center);
+		else if (run_.role == Role::Driver)
 			ui::text("Throttle/Brake: W/S   Steer: A/D   Handbrake: Space   Reset: R   Camera: C", W * 0.5f, H * 0.9f, 22 * s, ui::kTextDim, ui::Center);
 		else
 			ui::text("Call the next note: SPACE / A button   Change view: TAB   Click a note to call it", W * 0.5f, H * 0.9f, 22 * s, ui::kTextDim, ui::Center);
@@ -193,21 +293,24 @@ namespace rally {
 		Settings& cfg = settings();
 		float W = area.x + area.width, H = area.y + area.height;
 		float t = (float)pe::Window::time();
+		// Ignition on: every needle goes round to the end and back.
+		const float sweep = hud_.age < 1.6f ? anim::smooth(1.0f - std::fabs(hud_.age - 0.8f) / 0.8f) : 0.0f;
 
 		// Tachometer (right) with the gear in the middle.
 		pe::Vec2 tc = { W - 250 * s, H - 185 * s };
 		float tr = 160 * s;
 		float tachMax = std::ceil((spec.redline + 600.0f) / 1000.0f) * 1000.0f;
-		drawDial(tc, tr, v.rpm, tachMax, 1000.0f, 4, spec.redline, 1000.0f, "x1000 rpm", pe::Color{ 255, 120, 30, 255 }, s);
+		drawDial(tc, tr, std::max(v.rpm, sweep * tachMax), tachMax, 1000.0f, 4, spec.redline, 1000.0f, "x1000 rpm", pe::Color{ 255, 120, 30, 255 }, s);
 		std::string g = !car_.engineRunning() && run_.role == Role::Driver ? "-" : v.gear < 0 ? "R" : v.gear == 0 ? "N" : std::to_string(v.gear);
 		// Digital gear window below the hub.
 		pe::Rect gw = { tc.x - 34 * s, tc.y + tr * 0.14f, 68 * s, 62 * s };
 		shapes::rounded(gw, 0.2f, pe::Color{ 25, 27, 32, 240 });
 		shapes::roundedOutline(gw, 0.2f, 1.5f * s, pe::Color{ 70, 74, 84, 255 });
-		ui::text(g, gw.x + gw.width * 0.5f, gw.y + 4 * s, 54 * s, ui::kAccent, ui::Center, true);
+		const float gs = 54 * s * (1.0f + 0.5f * hud_.gearPop * hud_.gearPop);   // jumps at a gear change
+		ui::text(g, gw.x + gw.width * 0.5f, gw.y + 31 * s - gs * 0.5f, gs, hud_.gearPop > 0.6f ? ui::kText : ui::kAccent, ui::Center, true);
 
 		// Shift lights over the tach.
-		float rpmT = v.rpm / spec.redline;
+		float rpmT = std::max(v.rpm / spec.redline, sweep * 0.98f);
 		bool limiter = rpmT >= 0.985f;
 		for (int i = 0; i < 9; ++i) {
 			float on = 0.74f + i * 0.028f;
@@ -223,7 +326,7 @@ namespace rally {
 		float spd = std::fabs(v.speed) * (mph ? 2.23694f : 3.6f);
 		pe::Vec2 sc = { tc.x - tr - 135 * s, H - 140 * s };
 		float sr = 118 * s;
-		drawDial(sc, sr, spd, mph ? 140.0f : 220.0f, 20.0f, 2, 1e9f, 1.0f, mph ? "mph" : "km/h", pe::Color{ 255, 120, 30, 255 }, s);
+		drawDial(sc, sr, std::max(spd, sweep * (mph ? 140.0f : 220.0f)), mph ? 140.0f : 220.0f, 20.0f, 2, 1e9f, 1.0f, mph ? "mph" : "km/h", pe::Color{ 255, 120, 30, 255 }, s);
 		char buf[32];
 		std::snprintf(buf, sizeof buf, "%d", (int)spd);
 		pe::Rect sw = { sc.x - 40 * s, sc.y + sr * 0.16f, 80 * s, 36 * s };
@@ -233,7 +336,7 @@ namespace rally {
 		// Turbo boost gauge.
 		if (spec.turbo) {
 			pe::Vec2 bc = { sc.x + 30 * s, sc.y - sr - 82 * s };
-			drawDial(bc, 74 * s, v.boost * 1.2f, 1.5f, 0.5f, 5, 1.3f, 0.5f, "BOOST bar", pe::Color{ 120, 180, 255, 255 }, s);
+			drawDial(bc, 74 * s, std::max(v.boost * 1.2f, sweep * 1.5f), 1.5f, 0.5f, 5, 1.3f, 0.5f, "BOOST bar", pe::Color{ 120, 180, 255, 255 }, s);
 		}
 
 		// Pedals: throttle, brake, clutch.
@@ -269,6 +372,18 @@ namespace rally {
 			std::snprintf(buf, sizeof buf, "DAMAGE %d%%", (int)(v.damage * 100));
 			ui::text(buf, sc.x, sc.y - sr - 34 * s, 22 * s, v.damage > 0.5f ? ui::kBad : ui::kAccent, ui::Center);
 		}
+		if (v.dents.any()) {
+			// The car from above, each corner and side coloured by how bent it is.
+			const float cx = sc.x - sr - 46 * s, cy = sc.y + 34 * s;
+			const auto panel = [&](int zone, float x, float y, float w, float h) {
+				const float d = std::min(1.0f, v.dents.at(zone) * 1.25f);
+				const pe::Color fine = { 70, 76, 88, 235 }, hurt = d < 0.5f ? pe::Color{ 255, 200, 40, 255 } : pe::Color{ 240, 55, 45, 255 };
+				pe::ui::canvas().rect({ cx + x * s, cy + y * s, w * s, h * s }, d < 0.08f ? fine : hurt);
+			};
+			panel(dent::FrontLeft, -25, -44, 15, 22); panel(dent::Front, -8, -44, 16, 14); panel(dent::FrontRight, 10, -44, 15, 22);
+			panel(dent::Left, -25, -20, 10, 40); panel(dent::Roof, -11, -14, 22, 28); panel(dent::Right, 15, -20, 10, 40);
+			panel(dent::RearLeft, -25, 22, 15, 22); panel(dent::Rear, -8, 30, 16, 14); panel(dent::RearRight, 10, 22, 15, 22);
+		}
 	}
 
 	void Game::drawDriverHud() {
@@ -281,15 +396,20 @@ namespace rally {
 		// --- Instrument cluster (bottom right) ---
 		char buf[64];
 		// In the cockpit the gauges are on the dashboard behind the wheel instead.
-		if (!cockpitCluster()) drawDashboard(v, spec, { 0, 0, (float)W, (float)H }, ui::s());
+		if (arcadeMode_) drawArcadeHud();
+		else if (!cockpitCluster()) drawDashboard(v, spec, { 0, 0, (float)W, (float)H }, ui::s());
 
 		// --- Stage time (top centre) ---
+		if (!arcadeMode_) {
 		std::string tt = ui::formatTime(run_.stageTime + run_.penalties);
-		shapes::rounded({ W * 0.5f - 130 * s, 10 * s, 260 * s, 58 * s }, 0.2f, pe::Color{ 15, 16, 20, 180 });
-		ui::text(tt, W * 0.5f, 16 * s, 44 * s, ui::kText, ui::Center);
+		// A penalty shakes the clock and turns it red for a moment.
+		const float pf = hud_.penaltyFlash, shake = std::sin(hud_.age * 60.0f) * 9 * s * pf * pf;
+		shapes::rounded({ W * 0.5f - 130 * s + shake, 10 * s, 260 * s, 58 * s }, 0.2f, pe::Color{ (unsigned char)(15 + 150 * pf), 16, 20, 180 });
+		ui::text(tt, W * 0.5f + shake, 16 * s - 4 * s * pf, 44 * s * (1.0f + 0.18f * pf), ui::kText, ui::Center);
 		if (run_.penalties > 0) {
 			std::snprintf(buf, sizeof buf, "incl. +%.0fs penalties", run_.penalties);
 			ui::text(buf, W * 0.5f, 70 * s, 20 * s, ui::kBad, ui::Center);
+		}
 		}
 
 		// --- Career: temperature, fuel and warning lamps (bottom left) ---
@@ -330,21 +450,32 @@ namespace rally {
 		pe::ui::canvas().rect(pb, pe::Color{ 30, 32, 38, 200 });
 		float t = std::clamp(run_.progress / L, 0.0f, 1.0f);
 		pe::ui::canvas().rect({ pb.x, pb.y + pb.height * (1 - t), pb.width, pb.height * t }, ui::kAccent);
-		for (float sp : stage_.splitS) pe::ui::canvas().rect(shapes::pixels(pb.x - 4 * s, pb.y + pb.height * (1 - sp / L), pb.width + 8 * s, 3 * s), pe::Color{});
+		{
+			const pe::Vec2 head = { pb.x + pb.width * 0.5f, pb.y + pb.height * (1 - t) };
+			const float beat = 0.5f + 0.5f * std::sin(hud_.age * 4.0f);
+			pe::ui::canvas().circle(head, (11 + 5 * beat) * s, fade(ui::kAccent, 0.35f - 0.2f * beat));
+			pe::ui::canvas().circle(head, 8 * s, ui::kText);
+		}
+		std::vector<float> marks = stage_.splitS;
+		if (arcadeMode_) { marks.clear(); for (const ArcadeGate& g : arcade_.gates) marks.push_back(g.s); }
+		for (float sp : marks) pe::ui::canvas().rect(shapes::pixels(pb.x - 4 * s, pb.y + pb.height * (1 - sp / L), pb.width + 8 * s, 3 * s), pe::Color{});
 		ui::text("FIN", pb.x - 2 * s, pb.y - 26 * s, 18 * s, ui::kTextDim);
 
 		// --- Called pace notes (top centre, below the clock) ---
-		int shown = 0;
 		float iconW = 190 * s, iconH = 110 * s;
 		float x0 = W * 0.5f - (iconW * 1.5f + 12 * s);
-		for (int idx : run_.hudNotes) {
-			if (shown >= 3) break;
+		for (const auto& [idx, m] : hud_.notes) {
+			if (idx < 0 || idx >= (int)notes_.size()) continue;
 			const PaceNote& n = notes_[idx];
 			float dist = n.s - run_.progress;
-			float a = dist < -5 ? 0.4f : 1.0f;
-			pe::Rect r = { x0 + shown * (iconW + 12 * s), 96 * s, iconW, iconH };
-			drawNoteIcon(n, r, a, shown == 0);
-			++shown;
+			// New ones pop in, done ones lift off; the next one beats faster as it nears.
+			const float in = m.leave > 0 ? 1.0f : anim::outBack(m.age / 0.3f);
+			const bool next = !run_.hudNotes.empty() && run_.hudNotes.front() == idx;
+			const float close = next && m.leave <= 0 ? anim::unit(1.0f - dist / 60.0f) * (dist > -5 ? 1.0f : 0.0f) : 0.0f;
+			const float k = (0.5f + 0.5f * in) * (1.0f + 0.05f * close * (0.5f + 0.5f * std::sin(hud_.age * 14.0f)));
+			float a = (dist < -5 ? 0.4f : 1.0f) * std::min(1.0f, m.age / 0.15f + (m.leave > 0 ? 1.0f : 0.0f)) * (1.0f - m.leave);
+			pe::Rect r = { x0 + m.slot * (iconW + 12 * s) + iconW * (1 - k) * 0.5f, 96 * s + iconH * (1 - k) * 0.5f - m.leave * 50 * s, iconW * k, iconH * k };
+			drawNoteIcon(n, r, a, next);
 		}
 		if (!run_.online && run_.aiCodriver && cfg.showFps) ui::text("AI co-driver", 24 * s, 20 * s, 20 * s, ui::kTextDim);
 	}
@@ -468,27 +599,31 @@ namespace rally {
 	void Game::drawPauseMenu() {
 		float s = ui::s();
 		int W = pe::ui::screenSize().x, H = pe::ui::screenSize().y;
-		pe::ui::canvas().rect({ 0, 0, (float)W, (float)H }, pe::Color{ 0, 0, 0, 140 });
 		pe::Rect p = { W * 0.5f - 260 * s, H * 0.5f - 280 * s, 520 * s, 560 * s };
 		ui::panel(p, ui::kBg);
 		if (run_.partnerLost) {
 			ui::text("PARTNER DISCONNECTED", W * 0.5f, p.y + 26 * s, 34 * s, ui::kBad, ui::Center, true);
 			float y = p.y + 110 * s;
-			if (run_.role == Role::Driver) {
-				ui::text("Waiting for them to rejoin...", W * 0.5f, p.y + 70 * s, 22 * s, ui::kTextDim, ui::Center);
-				if (ui::button({ p.x + 40 * s, y, p.width - 80 * s, 60 * s }, "Continue with AI co-driver")) {
-					run_.online = false; run_.partnerLost = false; run_.paused = false; run_.aiCodriver = true;
+			// The host keeps the lobby open and waits; the other one does the reconnecting.
+			if (session_.isHost()) {
+				std::string wait = !relayLost_.empty() ? "The relay is gone, so they can't rejoin." : "Waiting for them to rejoin...";
+				if (relayLost_.empty() && !session_.roomCode().empty()) wait += "  (code " + pe::relay::prettyCode(session_.roomCode()) + ")";
+				ui::text(wait, W * 0.5f, p.y + 70 * s, 22 * s, ui::kTextDim, ui::Center);
+			}
+			else {
+				ui::text(joinStatus_, W * 0.5f, p.y + 70 * s, 20 * s, ui::kTextDim, ui::Center);
+				if (ui::button({ p.x + 40 * s, y, p.width - 80 * s, 60 * s }, session_.active() ? "Reconnecting..." : "Reconnect", !session_.active())) {
+					connectTimer_ = 0;
+					joinStatus_ = session_.rejoin() ? "Reconnecting..." : "Couldn't reach the server.";
 				}
 				y += 76 * s;
 			}
-			else {
-				if (ui::button({ p.x + 40 * s, y, p.width - 80 * s, 60 * s }, "Reconnect")) {
-					session_.join(session_.lastJoinAddress(), session_.port(), settings().playerName);
-					joinStatus_ = "Reconnecting...";
+			if (run_.role == Role::Driver) {
+				if (ui::button({ p.x + 40 * s, y, p.width - 80 * s, 60 * s }, "Continue with AI co-driver")) {
+					cancelOnline();   // on your own from here
+					run_.online = false; run_.partnerLost = false; run_.paused = false; run_.aiCodriver = true;
 				}
 				y += 76 * s;
-				ui::text(joinStatus_, W * 0.5f, y, 20 * s, ui::kTextDim, ui::Center);
-				y += 40 * s;
 			}
 			if (ui::button({ p.x + 40 * s, y, p.width - 80 * s, 60 * s }, "Quit to Menu")) {
 				endStage(); session_.stop(); openScreen(Screen::MainMenu);
@@ -504,7 +639,8 @@ namespace rally {
 		y += 76 * s;
 		if (!run_.online && !rally_.active && !careerMode_) {
 			if (ui::button({ p.x + 40 * s, y, p.width - 80 * s, 60 * s }, "Restart Stage")) {
-				startStage(stageIndex_, carIndex_, weather_, timeOfDay_, run_.role, false);
+				if (arcadeMode_) startArcade(stageIndex_);
+				else startStage(stageIndex_, carIndex_, weather_, timeOfDay_, run_.role, false);
 				return;
 			}
 			y += 76 * s;
@@ -537,20 +673,24 @@ namespace rally {
 	void Game::drawResults() {
 		float s = ui::s();
 		int W = pe::ui::screenSize().x, H = pe::ui::screenSize().y;
-		pe::ui::canvas().rect({ 0, 0, (float)W, (float)H }, pe::Color{ 0, 0, 0, 150 });
+		const float age = run_.finishedFor - 2.5f;
 		pe::Rect p = { W * 0.5f - 420 * s, H * 0.5f - 330 * s, 840 * s, 660 * s };
 		ui::panel(p, ui::kBg);
 		ui::text("STAGE COMPLETE", W * 0.5f, p.y + 20 * s, 46 * s, ui::kAccent, ui::Center, true);
 		ui::text(stage_.def.name + "  -  " + cars_[carIndex_].name, W * 0.5f, p.y + 78 * s, 24 * s, ui::kTextDim, ui::Center);
-		ui::text(ui::formatTime(run_.finishTime), W * 0.5f, p.y + 112 * s, 72 * s, ui::kText, ui::Center);
-		if (run_.rank > 0) ui::text(run_.rank == 1 ? "NEW STAGE RECORD!" : "Leaderboard position #" + std::to_string(run_.rank), W * 0.5f, p.y + 190 * s, 26 * s, run_.rank == 1 ? ui::kGood : ui::kAccent, ui::Center);
+		// The time runs up to what it was, then the lines below appear one by one.
+		const float counted = anim::outCubic((age - 0.25f) / 1.0f);
+		ui::text(ui::formatTime(run_.finishTime * counted), W * 0.5f, p.y + 112 * s, 72 * s, counted < 1.0f ? ui::kAccent : ui::kText, ui::Center);
+		const float ranked = anim::unit((age - 1.25f) / 0.35f), stamp = 26 * s * (2.2f - 1.2f * anim::outBack(ranked)) * (run_.rank == 1 ? 1.0f + 0.05f * std::sin(age * 6.0f) : 1.0f);
+		if (run_.rank > 0 && ranked > 0) ui::text(run_.rank == 1 ? "NEW STAGE RECORD!" : "Leaderboard position #" + std::to_string(run_.rank), W * 0.5f, p.y + 203 * s - stamp * 0.5f, stamp, fade(run_.rank == 1 ? ui::kGood : ui::kAccent, ranked), ui::Center);
 
 		float y = p.y + 240 * s;
 		float lx = p.x + 60 * s, rx = p.x + p.width * 0.5f + 20 * s;
 		char buf[96];
 		auto row = [&](float x, const std::string& a, const std::string& b, pe::Color c = ui::kText) {
-			ui::text(a, x, y, 24 * s, ui::kTextDim);
-			ui::text(b, x + 330 * s, y, 24 * s, c, ui::Right);
+			const float in = anim::outCubic((age - 0.4f - (y - p.y - 240 * s) / (600 * s)) / 0.35f);
+			ui::text(a, x - (1 - in) * 40 * s, y, 24 * s, fade(ui::kTextDim, in));
+			ui::text(b, x + 330 * s + (1 - in) * 40 * s, y, 24 * s, fade(c, in), ui::Right);
 		};
 		row(lx, "Stage time", ui::formatTime(run_.stageTime));
 		row(rx, "Split 1", ui::formatTime(run_.splitTimes[0])); y += 36 * s;
@@ -579,7 +719,8 @@ namespace rally {
 		// --- Career: prize money, then back to the garage ---
 		if (careerMode_) {
 			char cb[96];
-			std::snprintf(cb, sizeof cb, "Prize money: $%.0f   -   bank $%.0f", careerReward_, career_.money);
+			const float paid = anim::outCubic((age - 1.0f) / 1.2f);   // the money rolls in
+			std::snprintf(cb, sizeof cb, "Prize money: $%.0f   -   bank $%.0f", careerReward_ * paid, career_.money - careerReward_ * (1.0f - paid));
 			ui::text(cb, W * 0.5f, by - 44 * s, 28 * s, ui::kGood, ui::Center);
 			if (ui::button({ p.x + p.width * 0.5f - bw * 0.75f, by, bw * 1.5f, 60 * s }, "Back to the Garage")) {
 				careerMode_ = false; endStage(); garageSel_ = -1; garageTab_ = 0; openScreen(Screen::Garage);

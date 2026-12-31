@@ -21,25 +21,38 @@
 #include "game/particles.h"
 #include "game/tyreMarks.h"
 #include "game/session.h"
+#include "game/serverList.h"
 #include "game/leaderboard.h"
+#include "game/arcade.h"
 
 namespace rally {
-	enum class Screen { MainMenu, SoloSetup, HostMenu, JoinMenu, Lobby, Settings, Leaderboard, Stage, Editor, HowToPlay, Credits, Garage };
+	enum class Screen { MainMenu, SoloSetup, HostMenu, JoinMenu, Lobby, Settings, Leaderboard, Stage, Editor, HowToPlay, Credits, Garage, Arcade };
 	enum class Role : uint8_t { Driver, Navigator };
 	enum class RunPhase : uint8_t { Loading, WaitingPartner, Countdown, Running, Finished };
 
 	// Command-line driven automation (self tests, screenshots).
 	struct AutoOptions {
+		bool film = false;            // with --selftest: screenshots all through the start, jumps, crowds and finish
 		bool selfTest = false;        // AI drives a stage, logs, screenshots, exits
 		bool menuShot = false;        // screenshot the main menu and exit
 		bool netHost = false, netJoin = false; // automated co-op test pair
+		bool online = false;          // --nettest-host through the relay
+		bool unlisted = false;        // ... and not in the online list
+		std::string joinTarget = "127.0.0.1"; // --nettest-join: an address or a room code
+		std::string password;         // for either side
+		std::string relayAddress, listUrl; // instead of the settings'
 		bool aiDriver = false;        // AI drives in the normal game (debug)
 		int stage = 0, car = 0;
 		int weather = 0, timeOfDay = 0;
 		float timeLimit = 400.0f;
+		int damagePercent = 0;        // start the stage already bent (for screenshots)
 		std::string shotPrefix = "screenshot";
 		bool genStages = false;
 		bool audioDump = false;
+		bool arcade = false;         // --selftest drives an arcade run
+		int difficulty = 1;          // ... at this level
+		bool wild = false;           // ... sliding through corners and brushing the verge
+		bool idle = false;           // ... without touching the pedals (the clock runs out)
 		bool career = false;         // --selftest drives a career stage (wear, prize money)
 		bool garageShots = false;    // screenshot the career garage tabs and exit      // record the car-audio mix to logs/<shots>_audio.wav
 		int navView = -1;             // force a navigator view (for screenshots)
@@ -49,6 +62,9 @@ namespace rally {
 		bool hTest = false;           // self test: scripted H-pattern + clutch driver
 		bool carShots = false;        // screenshot every car on the menu turntable
 		bool gallery = false;         // marketing screenshots: many scenes x camera angles
+		bool bench = false;           // --selftest without screenshots or a frame cap, logging what a frame costs
+		int quality = -1;             // automated runs: this graphics preset instead of the settings'
+		int effects = -1;             // automated runs: HDR and bloom off (0) or on (1)
 		bool hidden = false;          // no window and no sound, for automated runs
 		bool hires = false;           // automated runs at 1920x1080
 		// Runs by itself, then exits.
@@ -97,7 +113,7 @@ namespace rally {
 		int navCursor = 0;          // navigator: next note to call
 		int earlyCalls = 0, goodCalls = 0, lateCalls = 0, missedCalls = 0;
 		std::string message;
-		float messageTimer = 0;
+		float messageTimer = 0, messageAge = 0;
 		pe::Color messageColor = pe::Color{};
 		int rank = 0;
 		bool recorded = false;
@@ -106,6 +122,8 @@ namespace rally {
 		float impactStrength = 0;
 	};
 
+	std::string todayString();   // 2026-01-31
+
 	class Game : public pe::App {
 	public:
 		explicit Game(const AutoOptions& opts);
@@ -113,7 +131,11 @@ namespace rally {
 	private:
 		bool onInit() override;
 		void onUpdate(float dt) override { frameDt_ = dt; }
-		void onRender() override { frame(frameDt_); }
+		void onRender() override {
+			const double from = pe::Window::time();
+			frame(frameDt_);
+			if (auto_.bench) benchFrame(frameDt_, pe::Window::time() - from);
+		}
 		void onShutdown() override;
 		float frameDt_ = 0;
 
@@ -126,14 +148,29 @@ namespace rally {
 		void drawMenuBackground(float dt);
 		void screenMainMenu();
 		void screenSoloSetup();
-		void screenHostMenu();
-		void screenJoinMenu();
 		void screenLobby();
 		void screenSettings();
 		void screenLeaderboard();
 		void openScreen(Screen s);
 		void hostStartStage();
 		void lobbyChanged();
+
+		// --- hosting and joining (gameOnline.cpp) ---
+		void screenHostMenu();
+		void screenJoinMenu();
+		void openJoinMenu();
+		void drawJoinHelp(float x, float y);
+		void startHosting(bool online);
+		void openHostedLobby();
+		void startJoin(const std::string& target);
+		void joinRoom(const std::string& relayHost, int relayPort, const std::string& code);
+		void cancelOnline();
+		void findRelay();
+		void useRelay();
+		void pumpOnline(float dt);
+		void publishRoom();
+		std::string onlineName() const;
+		std::string listUrl() const;
 
 		// --- stage (gameStage.cpp) ---
 		bool startStage(int stageIndex, int carIndex, Weather w, TimeOfDay t, Role role, bool online, const nlohmann::json* resume = nullptr);
@@ -149,18 +186,23 @@ namespace rally {
 		void finishRun();
 		void updateCamera(float dt);
 		void updateAudio(float dt);
+		void hitSound(pe::Vec3 at, float strength);   // what we just ran into
 		void updateForceFeedback(float dt);
 		void sendCarState();
 		void receiveCarState(const CarStatePacket& p);
 		const CarVisual& displayCar() const;
 		void setMessage(const std::string& m, pe::Color c, float t = 2.5f);
 		void drawStage3D(float dt);
+		void updateEffects(float dt);          // landings, the finish party
+		void orbitCamera(float dt, bool inCar);
 
 		// --- HUD (gameHud.cpp) ---
+		void updateHudMotion(float dt);
+		void drawStartLights();
 		void drawHud();
 		void drawDriverHud();
 		void drawDashboard(const CarVisual& v, const CarSpec& spec, pe::Rect area, float s);
-		bool cockpitCluster() const { return run_.role == Role::Driver && camMode_ == 3 && galleryCam_ < 0; }
+		bool cockpitCluster() const { return run_.role == Role::Driver && camMode_ == 3 && galleryCam_ < 0 && !orbiting_; }
 		pe::RenderTarget dashRT_{};
 		void drawNavigatorHud();
 		void drawNoteIcon(const PaceNote& n, pe::Rect r, float alpha, bool highlight);
@@ -170,6 +212,18 @@ namespace rally {
 		void drawResults();
 		void drawCountdown();
 		void drawDebug();
+
+		// --- arcade mode (gameArcade.cpp) ---
+		void screenArcadeSetup();
+		void startArcade(int stage);
+		void arcadeStep(float dt, const DriveInput& in, float crash);
+		void arcadeEnd();
+		void arcadeFrame(float dt);
+		void drawArcade3D();
+		void drawArcadeHud();
+		void drawArcadeResults();
+		void logArcade() const;
+		std::string arcadeBoardId(int stage) const;
 
 		// --- editor (editor.cpp) ---
 		void editorOpen(int stageIndex);
@@ -182,6 +236,10 @@ namespace rally {
 		std::string stagePath(int i) const;
 		void takeScreenshot(const std::string& name);
 		void applyVideoSettings();
+		void benchFrame(float dt, double cpuSeconds);
+		void logBench();
+		std::vector<float> benchTimes_;
+		double benchCpu_ = 0, benchCalls_ = 0, benchTriangles_ = 0;
 
 		AutoOptions auto_;
 		Screen screen_ = Screen::MainMenu;
@@ -235,6 +293,20 @@ namespace rally {
 		void screenHowToPlay();
 		void screenCredits();
 
+		// --- Arcade (gameArcade.cpp) ---
+		bool arcadeMode_ = false;       // the current stage is an arcade run
+		bool arcadeNext_ = false;       // ... the next one startStage() opens will be
+		int arcadeDifficulty_ = 1;
+		ArcadeRun arcade_;
+		struct ArcadeHud {
+			struct Popup { std::string text, points; pe::Color color; float age; };
+			std::vector<Popup> popups;
+			float age = 0, score = 0, comboPop = 0, scorePop = 0, clockPop = 0;
+			float boost = 0;            // eases with the nitro, for the camera
+			bool wasOn = false;
+			int lastTick = 0;
+		} arcadeHud_;
+
 		// --- Career (gameGarage.cpp) ---
 		Career career_;
 		bool careerMode_ = false;       // the current stage is a career stage
@@ -258,6 +330,8 @@ namespace rally {
 		std::string garageMsg_;
 		bool garageMsgGood_ = true;
 		float garageMsgTimer_ = 0;
+		float garageJolt_ = 10, garageJoltSize_ = 0;   // since the car was last knocked about
+		float garageMoney_ = -1;        // the amount shown, on its way to the real one
 		float garageYaw_ = 0.9f, garagePitch_ = 0.35f, garageDist_ = 6.0f, garageCamDist_ = 6.0f;
 		pe::Vec3 garageTarget_{ 0, 0.6f, 0 };
 		std::string pendingShot_;
@@ -281,6 +355,30 @@ namespace rally {
 		float fadeIn_ = 0;          // black fade over the first moment of a stage
 		float camYaw_ = 0;
 		bool camInit_ = false;
+		// Shown from outside, circling the car: before the start and after the finish.
+		float introT_ = 0;          // seconds into the countdown's fly-round
+		float orbitAngle_ = 0;
+		bool orbiting_ = false;     // the camera is outside, whatever view is chosen
+		float finishBlend_ = 0;
+		float airTime_ = 0;         // how long all four wheels have been off the ground
+		float camDip_ = 0, camDipVel_ = 0;   // the chase camera sinks on a landing
+		float camShake_ = 0, camRoll_ = 0;
+		float dipSpeed_ = 0;        // how fast the car was falling
+
+		// The HUD's own movement
+		struct NoteMotion { float slot = 0, age = 0, leave = 0; };
+		struct HudMotion {
+			float age = 0;                 // since the stage opened
+			float gearPop = 0;
+			int gear = 0;
+			float penaltyFlash = 0;
+			double penalties = 0;
+			float hit = 0;                 // red edges after an impact
+			uint16_t seenImpact = 0;
+			float speedLines = 0;
+			float goAge = -1;              // since the start
+			std::vector<std::pair<int, NoteMotion>> notes;
+		} hud_;
 		bool debugOverlay_ = false;
 
 		// Fixed-step accumulator & render interpolation of the local car.
@@ -293,6 +391,10 @@ namespace rally {
 		std::deque<Snapshot> snapshots_;
 		CarVisual remoteVisual_{};
 		uint16_t seenBackfire_ = 0, seenShift_ = 0, seenImpact_ = 0;
+		uint8_t heardWheels_ = 0;
+		int heardCracks_ = 0;
+		bool heardHandbrake_ = false, soundsFresh_ = true;   // fresh: nothing to compare with yet
+		float heardOffset_[4]{}, bumpCooldown_ = 0, hitCooldown_ = 0;
 		bool heardEngine_ = false;     // last engine state the audio saw (start / stall sounds)
 		uint8_t heardLights_ = 0;      // broken-light bits already heard (glass)
 		float stoneTimer_ = 0;         // next recorded stone hit on gravel
@@ -305,9 +407,23 @@ namespace rally {
 		// Lobby / connection
 		LobbyState lobby_;
 		std::string joinStatus_;
-		std::string hostName_, joinAddress_;
+		std::string joinAddress_;      // or a room code
+		std::string hostPassword_, joinPassword_;
 		std::string portText_;
 		float connectTimer_ = 0;
+
+		// Online play
+		enum class Pending { None, Host, Join };
+		Pending pending_ = Pending::None;      // waiting on the server list for a relay
+		std::string pendingCode_;
+		serverList::Fetcher listFetch_;
+		std::vector<serverList::Entry> games_; // open rooms
+		std::vector<serverList::Relay> relays_;
+		std::string listStatus_;               // why there is no list
+		int listPage_ = 0;
+		std::string relayLost_;                // hosting online: why nobody can join any more
+		std::string roomInfoSent_;
+		double roomInfoAt_ = 0;
 
 		// Settings screen state
 		int settingsTab_ = 0;
@@ -317,9 +433,12 @@ namespace rally {
 
 		// Leaderboard screen
 		int boardStage_ = 0;
+		int boardKind_ = 0;         // 0 rally times, 1 arcade scores
 
 		// Menu background
 		float menuSpin_ = 0;
+		std::string menuCar_;       // the one on the turntable
+		float menuCarAge_ = 0;      // since it was dropped there
 		pe::Mesh menuGround_;
 		CarVisual menuVisual_{};
 
@@ -365,6 +484,8 @@ namespace rally {
 		float aiLastStuckS_ = -1000;
 		int resetShots_ = 0;
 		float autoTimer_ = 0;
+		float filmNext_ = 0;
+		int filmShots_ = 0;
 		int autoShots_ = 0;
 		float autoNextLog_ = 0;
 		bool autoStarted_ = false;

@@ -322,13 +322,35 @@ namespace rally {
 		// damage lives in the parts instead).
 		t.distance = 0; t.clutchWork = 0; t.limiterTime = 0; t.grinds = 0;
 		for (int w = 0; w < 4; ++w) { t.brakeWork[w] = 0; t.tyreWork[w] = 0; t.suspensionWork[w] = 0; }
-		v.engineDamage = v.steeringDamage = v.suspensionDamage = 0.0f;
+		v.engineDamage = v.steeringDamage = v.suspensionDamage = v.steerBent = 0.0f;
+		for (float& d : v.wheelDamage) d = 0.0f;
 
 		applyEffects(c, v, spec);
 		return msgs;
 	}
 
+	CarDents Career::dentsFrom(const CarCondition& c) {
+		// A little wear doesn't show; a panel that isn't fitted can't be dented.
+		const auto bent = [&](const char* id) { return c.part(id).installed ? std::max(0.0f, (0.85f - c.health(id)) / 0.85f) : 0.0f; };
+		const float nose = bent("front_bumper"), bonnet = bent("bonnet"), tail = bent("rear_bumper");
+		CarDents d;
+		d.atLeast(dent::Front, nose * 0.8f);
+		d.atLeast(dent::FrontLeft, nose * 0.4f + bonnet * 0.3f);
+		d.atLeast(dent::FrontRight, nose * 0.4f + bonnet * 0.3f);
+		d.atLeast(dent::Rear, tail * 0.8f);
+		d.atLeast(dent::RearLeft, tail * 0.35f);
+		d.atLeast(dent::RearRight, tail * 0.35f);
+		d.atLeast(dent::Left, bent("door_l") * 0.9f);
+		d.atLeast(dent::Right, bent("door_r") * 0.9f);
+		return d;
+	}
+
 	void Career::applyEffects(const CarCondition& c, Vehicle& v, const CarSpec& spec) const {
+		if (v.damageLevel > 0) {
+			// Panels bent on earlier stages stay bent.
+			const CarDents worn = dentsFrom(c);
+			for (int i = 0; i < dent::Count; ++i) v.dents.atLeast(i, worn.at(i));
+		}
 		MechState m;
 		const Fluids& f = c.fluids;
 		auto H = [&](const char* id) { return c.health(id); };

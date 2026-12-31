@@ -7,6 +7,23 @@ namespace rally {
 		constexpr float kG = 9.81f;
 		constexpr float kRadToRpm = 60.0f / (2.0f * maths::kPi);
 
+		// --- Drivetrain ---
+		constexpr int kDriveSteps = 10;          // per tick: wheels are light and tyres stiff
+		constexpr float kWheelInertia = 1.1f;    // kg m^2, wheel, tyre, disc and shaft
+		constexpr float kPeakSlipRatio = 0.10f;  // where the tyre pulls hardest (scaled by surface)
+		constexpr float kSpinGrip = 0.93f;       // of peak, once fully spinning up
+		constexpr float kSlipRefSpeed = 3.0f;    // m/s, keeps the slip ratio sane near a standstill
+		// Limited-slip differentials: preload + a share of the torque going through,
+		// taken up at kDiffStiffness per rad/s of speed difference.
+		constexpr float kDiffPreload = 70.0f;    // Nm
+		constexpr float kDiffRamp = 0.35f;
+		constexpr float kDiffStiffness = 70.0f;  // Nm per rad/s
+
+		// Rise to the peak at x = 1, then fall away to `slide`.
+		float tyreCurve(float x, float slide) {
+			return x < 1.0f ? std::sin(x * maths::kPi * 0.5f) : 1.0f - (1.0f - slide) * std::min(1.0f, (x - 1.0f) / 1.5f);
+		}
+
 		pe::Vec3 add(pe::Vec3 a, pe::Vec3 b) { return a + b; }
 		pe::Vec3 sub(pe::Vec3 a, pe::Vec3 b) { return a - b; }
 		pe::Vec3 scale(pe::Vec3 v, float s) { return v * s; }
@@ -34,11 +51,12 @@ namespace rally {
 		b.kind = PhysicsEngine::KIND_VEHICLE;
 		body_ = physics.addBody(b);
 		// A new stage starts with a fresh car.
-		engineDamage = steeringDamage = suspensionDamage = dirt = 0.0f;
-		lightsBroken = 0;
+		clearDamage();
+		dirt = 0.0f;
 		lastImpact = 0.0f;
 		impactCount = 0;
 		mech = MechState{};
+		shifterOff_ = pendingShifterOff = false;
 		applySpec(spec);
 		resetTo(pos, yaw);
 	}
@@ -84,24 +102,26 @@ namespace rally {
 		};
 	}
 
-	void Vehicle::resetTo(pe::Vec3 pos, float yaw) {
+	void Vehicle::resetTo(pe::Vec3 pos, float yaw, float speed) {
 		if (!physics_ || body_ < 0) return;
 		PhysicsEngine::Body* b = physics_->getBody(body_);
 		b->position = pos;
 		b->orientation = maths::spin({ 0, 1, 0 }, yaw);
-		b->linearVelocity = { 0, 0, 0 };
+		b->linearVelocity = rotateVec(b->orientation, { 0, 0, speed });
 		b->angularVelocity = { 0, 0, 0 };
-		for (Wheel& w : wheels_) { w.compression = w.prevCompression = 0.0f; w.spinRate = 0; w.contact = false; }
-		gear_ = transmission == 0 ? 1 : 0;
+		for (Wheel& w : wheels_) { w.compression = w.prevCompression = 0.0f; w.spinRate = speed / spec_.wheelRadius; w.contact = false; }
+		// With no lever, a manual box stays in the gear it was left in.
+		if (!(shifterOff_ && transmission != 0)) gear_ = transmission == 0 ? 1 : 0;
 		rpm_ = spec_.idleRpm;
 		engineOmega_ = spec_.idleRpm * (2.0f * maths::kPi / 60.0f);
 		engineRunning_ = true;
 		clutchEngage_ = transmission == 2 ? 1.0f : 0.0f;
+		clutchTorque_ = 0.0f;
 		shiftTimer_ = 0.0f;
 		boost_ = 0.0f;
 		steer_ = 0.0f;
 		timeUpsideDown = 0.0f;
-		prevVelocity_ = { 0, 0, 0 };
+		prevVelocity_ = b->linearVelocity;
 	}
 
 	pe::Vec3 Vehicle::position() const { auto* b = physics_->getBody(body_); return b ? b->position : pe::Vec3{}; }
@@ -150,7 +170,10 @@ namespace rally {
 		if (grindCooldown_ > 0.0f) grindCooldown_ -= dt;
 		int before = gear_;
 
-		if (transmission == 2) {
+		if (shifterOff_ && transmission != 0) {
+			// Nothing to change gear with.
+		}
+		else if (transmission == 2) {
 			// H-pattern: the gear only goes in with the clutch pressed.
 			if (in.hGear != -2 && in.hGear != gear_) {
 				int want = std::clamp(in.hGear, -1, nG);
@@ -219,6 +242,9 @@ namespace rally {
 			shiftTimer_ = transmission == 2 ? 0.0f : spec_.shiftTime;
 			pendingShift = true;
 			if (gear_ > before && boost_ > 0.5f) pendingBlowOff = true;
+			// 1 in 1000: the lever comes away. Only in a forward gear, so the car can still finish.
+			if (!shifterOff_ && gear_ > 0 && std::uniform_int_distribution<int>(1, 1000)(luck_) == 1)
+				shifterOff_ = pendingShifterOff = true;
 		}
 	}
 
@@ -244,7 +270,7 @@ namespace rally {
 			steer_ += std::clamp(in.steer - steer_, -maxStep, maxStep);
 			lockScale = 1.0f + (spec_.steerSpeedReduction - 1.0f) * std::clamp(std::fabs(fwdSpeed) / 35.0f, 0.0f, 1.0f);
 		}
-		steerAngle_ = steer_ * spec_.maxSteerDeg * maths::kDegToRad * lockScale + steeringDamage * 0.06f + mech.steerPull
+		steerAngle_ = steer_ * spec_.maxSteerDeg * maths::kDegToRad * lockScale + steerBent * 0.05f + mech.steerPull
 			+ mech.steerWobble * std::sin(tele_.distance * 1.7f) * std::min(1.0f, absSpeed / 15.0f);
 
 		// --- Gearbox & pedals ---
@@ -302,7 +328,9 @@ namespace rally {
 			if (!limiter_) {
 				Te = spec_.torqueAt(rpm_) * driveThrottle;
 				if (spec_.turbo) Te *= 0.62f + 0.38f * boost_;
-				Te *= 1.0f - 0.35f * engineDamage;
+				Te *= 1.0f - 0.45f * engineDamage;
+				// A badly hurt engine stumbles.
+				if (engineDamage > 0.6f && rand01() < (engineDamage - 0.6f) * 0.06f) Te *= 0.2f;
 				Te *= mech.powerMul;
 				// Misfires: a worn ignition stumbles now and then.
 				misfireTimer_ -= dt;
@@ -318,25 +346,10 @@ namespace rally {
 		float Tf = engineOmega_ > 0.0f ? spec_.engineBraking * maxT * (rpm_ / spec_.redline) + 0.03f * maxT : 0.0f;
 		float Tnet = Te - Tf;
 
-		// Clutch torque: what it takes to bring the engine to the gearbox
-		// speed this step, limited by the clutch's capacity.
+		// The clutch, gearbox, differentials and wheels are solved together.
 		float Tcap = maxT * spec_.clutchTorqueScale * clutchEngage_ * mech.clutchMul;
 		if (mech.noDrive) Tcap = 0.0f;
-		float Tc = 0.0f;
-		if (G != 0.0f && Tcap > 0.0f) {
-			float Tsync = Tnet + Ie * (engineOmega_ - omegaD) / dt;
-			Tc = std::clamp(Tsync, -Tcap, Tcap);
-		}
-		float driveForce = Tc * G * spec_.drivetrainEfficiency / spec_.wheelRadius;
-		if (G != 0.0f) tele_.clutchWork += std::fabs(Tc * (engineOmega_ - omegaD)) * dt;
-		tele_.driveForce = driveForce;
-
-		computeWheelForces(dt, in, ground, driveForce, brakePedal);
-
-		// Torque the ground actually took; the rest spins the engine (and wheels) up.
-		float Tused = (G != 0.0f) ? driveUsed_ * spec_.wheelRadius / (G * spec_.drivetrainEfficiency) : 0.0f;
-		if (G != 0.0f && std::fabs(Tused) > std::fabs(Tc)) Tused = Tc;
-		engineOmega_ += (Tnet - Tused) / Ie * dt;
+		computeWheelForces(dt, in, ground, Tnet, Tcap, G, brakePedal);
 		engineOmega_ = std::clamp(engineOmega_, 0.0f, spec_.redline * 1.05f / kRadToRpm);
 		rpm_ = engineOmega_ * kRadToRpm;
 
@@ -351,22 +364,6 @@ namespace rally {
 			engineOmega_ = idleW;
 		}
 
-		// Driven wheels that are spinning (or in the air) turn with the engine
-		// while the clutch is closed.
-		for (int i = 0; i < 4; ++i) {
-			Wheel& w = wheels_[i];
-			bool driven = spec_.drivetrain == Drivetrain::AWD || (spec_.drivetrain == Drivetrain::RWD ? !w.front : w.front);
-			if (driven && (w.spinning || !w.contact) && G != 0.0f && clutchEngage_ > 0.5f) {
-				float engineRate = engineOmega_ / G;
-				if (!w.contact) w.spinRate += (engineRate - w.spinRate) * std::min(1.0f, 6.0f * dt);
-				else w.spinRate = engineRate;
-			}
-			else if (!w.contact) {
-				w.spinRate *= (1.0f - std::min(1.0f, 0.8f * dt));
-			}
-			if (handbrake_ && !w.front) w.spinRate = 0.0f;
-		}
-
 		// --- Aero & damping ---
 		pe::Vec3 v = b->linearVelocity;
 		pe::Vec3 drag = scale(v, -spec_.dragCoeff * absSpeed);
@@ -379,6 +376,8 @@ namespace rally {
 		float angDamp = grounded == 0 ? 0.5f : 0.12f;
 		b->angularVelocity = scale(b->angularVelocity, 1.0f - std::min(1.0f, angDamp * dt));
 
+		if (arcade) arcadeAssists(dt, driveThrottle);
+
 		// Gentle self-righting when tipped on its side at low speed - keeps
 		// the car from getting beached on a door after a slow-speed roll.
 		if (antiFlip && grounded <= 1 && upV.y < 0.55f && absSpeed < 6.0f) {
@@ -390,11 +389,42 @@ namespace rally {
 		tele_.distance += absSpeed * dt;
 		if (limiter_) tele_.limiterTime += dt;
 		// A worn gearbox jumps out of gear under load.
-		if (gear_ > 0 && mech.popOutChance > 0.0f && driveThrottle > 0.5f && rand01() < mech.popOutChance * dt) { gear_ = 0; pendingGrind = true; }
+		if (gear_ > 0 && !(shifterOff_ && transmission != 0) && mech.popOutChance > 0.0f && driveThrottle > 0.5f && rand01() < mech.popOutChance * dt) { gear_ = 0; pendingGrind = true; }
 		prevVelocity_ = b->linearVelocity;
 	}
 
-	void Vehicle::computeWheelForces(float dt, const DriveInput& in, const Ground& ground, float driveForceTotal, float brakePedal) {
+	// Arcade mode's helping hand, on top of the normal physics.
+	void Vehicle::arcadeAssists(float dt, float throttle) {
+		PhysicsEngine::Body* b = physics_->getBody(body_);
+		const pe::Vec3 fwd = forward(), upV = up();
+		const float along = dot(b->linearVelocity, fwd), across = dot(b->linearVelocity, right());
+		const int grounded = tele_.wheelsOnGround;
+
+		// Nitro pushes until the car is as fast as its top gear can turn the wheels.
+		if (nitro && grounded > 0 && upV.y > 0.4f) {
+			const float geared = spec_.redline / kRadToRpm / (spec_.gears.back() * spec_.finalDrive) * spec_.wheelRadius;
+			const float room = std::clamp((std::min(72.0f, geared * 0.97f) - along) / 8.0f, 0.0f, 1.0f);
+			physics_->applyImpulseAtPoint(body_, scale(fwd, spec_.mass * 8.5f * room * dt), b->position);
+		}
+
+		if (grounded == 0) {
+			// In the air: come down wheels first, without tumbling.
+			b->angularVelocity = add(scale(b->angularVelocity, 1.0f - std::min(1.0f, 2.2f * dt)), scale(cross(upV, { 0, 1, 0 }), 5.0f * dt));
+		}
+		else if (grounded >= 2 && along > 3.0f) {
+			const float angle = std::atan2(std::fabs(across), along);
+			// Past about 35 degrees the slide is turning into a spin: slow the turn
+			// that makes it worse, never the one that catches it.
+			const float yawRate = dot(b->angularVelocity, upV);
+			const bool worse = yawRate * across > 0.0f;   // + yaw is to the left, + across is a slide to the right
+			if (angle > 0.6f && worse) b->angularVelocity = sub(b->angularVelocity, scale(upV, yawRate * std::min(1.0f, (angle - 0.6f) * 14.0f * dt)));
+			// Keep some of the speed a slide would scrub off.
+			if (angle > 0.2f && throttle > 0.3f)
+				physics_->applyImpulseAtPoint(body_, scale(maths::unit(b->linearVelocity), spec_.mass * 2.2f * std::min(1.0f, angle * 1.6f) * throttle * dt), b->position);
+		}
+	}
+
+	void Vehicle::computeWheelForces(float dt, const DriveInput& in, const Ground& ground, float engineTorque, float clutchCap, float G, float brakePedal) {
 		PhysicsEngine::Body* b = physics_->getBody(body_);
 		const pe::Quat q = b->orientation;
 		const pe::Vec3 pos = b->position;
@@ -429,8 +459,8 @@ namespace rally {
 			}
 			float k = w.front ? spec_.springFront : spec_.springRear;
 			float c = w.front ? spec_.damperFront : spec_.damperRear;
-			k *= (1.0f - 0.25f * suspensionDamage) * mech.springMul[i];
-			c *= mech.damperMul[i];
+			k *= (1.0f - 0.25f * suspensionDamage) * (1.0f - 0.2f * wheelDamage[i]) * mech.springMul[i];
+			c *= (1.0f - 0.5f * wheelDamage[i]) * mech.damperMul[i];
 			if (w.contact) {
 				float comp = std::min(w.compression, spec_.maxTravel);
 				float compVel = (w.compression - w.prevCompression) / dt;
@@ -449,14 +479,27 @@ namespace rally {
 			if (wheels_[r].contact) springForce[r] = std::max(0.0f, springForce[r] - arb);
 		}
 
-		// Pass 2: tire forces.
-		driveUsed_ = 0.0f;
-		float frontSlip = 0, rearSlip = 0;
+		// Pass 2: what each contact patch can do, and what's braking each wheel.
+		struct Patch {
+			pe::Vec3 fwdG{}, sideG{};
+			float vLong = 0, vLat = 0, maxF = 0, massShare = 0, brake = 0;
+			float peak = kPeakSlipRatio, slide = 0.8f, latPeak = 0.15f, latSlide = 0.8f;
+			float share = 0;              // of the gearbox torque
+			float force = 0;              // longitudinal, averaged over the steps
+			bool held = false;            // parked on its brake
+		} patch[4];
+
+		const bool fwdDrive = spec_.drivetrain == Drivetrain::FWD, awd = spec_.drivetrain == Drivetrain::AWD;
+		const float R = spec_.wheelRadius;
 		for (int i = 0; i < 4; ++i) {
 			Wheel& w = wheels_[i];
+			Patch& c = patch[i];
 			w.longForce = w.latForce = 0.0f;
 			w.spinning = w.locked = false;
 			w.slipRatio = 0.0f;
+			if (awd) c.share = (w.front ? spec_.frontTorqueShare : 1.0f - spec_.frontTorqueShare) * 0.5f;
+			else c.share = (w.front == fwdDrive) ? 0.5f : 0.0f;
+			c.brake = brakePedal * spec_.brakeForce * (w.front ? spec_.brakeBias : 1.0f - spec_.brakeBias) * 0.5f * mech.brakeMul[i];
 			if (!w.contact) { w.load = 0.0f; w.slipAngle = 0.0f; continue; }
 
 			float Fs = springForce[i];
@@ -469,108 +512,232 @@ namespace rally {
 			float a = w.front ? -steerAngle_ : 0.0f; // +steer = right = toward -x
 			pe::Vec3 headLocal = { std::sin(a), 0.0f, std::cos(a) };
 			pe::Vec3 head = rotateVec(q, headLocal);
-			pe::Vec3 fwdG = maths::unit(sub(head, scale(n, dot(head, n))));
-			pe::Vec3 sideG = cross(n, fwdG); // points to the car's left
+			c.fwdG = maths::unit(sub(head, scale(n, dot(head, n))));
+			c.sideG = cross(n, c.fwdG); // points to the car's left
 
 			pe::Vec3 r = sub(w.contactPoint, pos);
 			pe::Vec3 vPoint = add(b->linearVelocity, cross(b->angularVelocity, r));
-			float vLong = dot(vPoint, fwdG);
-			float vLat = dot(vPoint, sideG);
+			c.vLong = dot(vPoint, c.fwdG);
+			c.vLat = dot(vPoint, c.sideG);
+			tele_.brakeWork[i] += c.brake * std::fabs(c.vLong) * dt;
 
 			const SurfaceProps& sp = surfaceProps(w.surface);
-			float mu = sp.friction * spec_.grip * ground.gripMultiplier(w.surface) * (w.front ? 1.0f : spec_.rearGripBias) * mech.gripMul[i];
-			float maxF = mu * Fz;
-			float massShare = Fz / kG;
+			float mu = sp.friction * spec_.grip * ground.gripMultiplier(w.surface) * (w.front ? 1.0f : spec_.rearGripBias) * mech.gripMul[i] * (1.0f - 0.18f * wheelDamage[i]);
+			c.maxF = mu * Fz;
+			c.massShare = Fz / kG;
+			c.peak = kPeakSlipRatio * sp.slipScale;
+			c.latPeak = spec_.peakSlipAngle * sp.slipScale;
+			c.latSlide = std::min(1.0f, spec_.slideGrip * sp.slideGrip);
+			c.slide = c.latSlide;
+		}
+
+		// The handbrake holds the rears, and lets go of the rear drive.
+		if (handbrake_ && !fwdDrive) {
+			patch[2].share = patch[3].share = 0.0f;
+			if (awd) patch[0].share = patch[1].share = 0.5f;
+			else clutchCap = 0.0f;
+		}
+
+		// Pass 3: engine, clutch, differentials and wheels, in small steps.
+		const float h = dt / kDriveSteps;
+		const float Ie = std::max(0.05f, spec_.engineInertia);
+		const float eff = spec_.drivetrainEfficiency;
+		for (int step = 0; step < kDriveSteps; ++step) {
+			float torque[4], inertia[4], brake[4];
+
+			for (int i = 0; i < 4; ++i) {
+				Wheel& w = wheels_[i];
+				Patch& c = patch[i];
+				torque[i] = 0.0f;
+				inertia[i] = kWheelInertia;
+				brake[i] = c.brake * R;
+				const bool hb = handbrake_ && !w.front;
+				if (hb) brake[i] += spec_.handbrakeForce * 0.5f * R;
+				if (!w.contact) continue;
+
+				const float vRef = std::max(std::fabs(c.vLong), kSlipRefSpeed);
+				const float kappa = (w.spinRate * R - c.vLong) / vRef;
+				const float x = std::fabs(kappa) / c.peak;
+				const float slide = kappa * c.vLong >= 0.0f ? kSpinGrip : c.slide;
+				const float F = signf(kappa) * c.maxF * tyreCurve(x, slide);
+				// Solved implicitly on the rising part of the curve, so it can't ring.
+				if (x < 1.0f) inertia[i] += h * R * R * c.maxF * std::cos(x * maths::kPi * 0.5f) * maths::kPi * 0.5f / (c.peak * vRef);
+				torque[i] = -F * R;
+				c.force += F / kDriveSteps;
+
+				// ABS lets the brake off a wheel that's about to lock.
+				if (absEnabled && !hb && std::fabs(c.vLong) > 2.0f && kappa * signf(c.vLong) < -c.peak * 1.2f) brake[i] = 0.0f;
+			}
+
+			// Limited-slip differentials across each driven axle, and the centre.
+			const float input = std::fabs(clutchTorque_ * G) * eff;
+			auto lsd = [&](float speedDiff, float through) {
+				const float cap = kDiffPreload + kDiffRamp * through;
+				return std::clamp(speedDiff * kDiffStiffness, -cap, cap);
+			};
+			for (int l = 0; l < 4; l += 2) {
+				const float share = patch[l].share + patch[l + 1].share;
+				if (share <= 0.0f) continue;
+				const float T = lsd(wheels_[l].spinRate - wheels_[l + 1].spinRate, input * share);
+				torque[l] -= T;
+				torque[l + 1] += T;
+			}
+			if (awd && patch[2].share > 0.0f) {
+				const float T = lsd((wheels_[0].spinRate + wheels_[1].spinRate - wheels_[2].spinRate - wheels_[3].spinRate) * 0.5f, input) * 0.5f;
+				torque[0] -= T; torque[1] -= T;
+				torque[2] += T; torque[3] += T;
+			}
+
+			// Clutch: the torque that would bring engine and gearbox to the same
+			// speed by the end of this step, up to what the clutch can hold.
+			clutchTorque_ = 0.0f;
+			if (G != 0.0f && clutchCap > 0.0f) {
+				float shaft = 0.0f, shaftFree = 0.0f, give = 0.0f;
+				for (int i = 0; i < 4; ++i) {
+					const float s = patch[i].share;
+					if (s <= 0.0f) continue;
+					const float braking = std::fabs(wheels_[i].spinRate) > 0.5f ? -signf(wheels_[i].spinRate) * brake[i] : 0.0f;
+					shaft += s * wheels_[i].spinRate;
+					shaftFree += s * (torque[i] + braking) / inertia[i];
+					give += s * s / inertia[i];
+				}
+				const float slip = engineOmega_ - shaft * G;
+				const float want = (slip + h * (engineTorque / Ie - shaftFree * G)) / (h * (1.0f / Ie + G * G * eff * give));
+				clutchTorque_ = std::clamp(want, -clutchCap, clutchCap);
+				tele_.clutchWork += std::fabs(clutchTorque_ * slip) * h;
+			}
+			engineOmega_ = std::max(0.0f, engineOmega_ + (engineTorque - clutchTorque_) / Ie * h);
+
+			for (int i = 0; i < 4; ++i) {
+				Wheel& w = wheels_[i];
+				Patch& c = patch[i];
+				const float drive = clutchTorque_ * G * eff * c.share;
+				float stopping = brake[i];
+				// Traction control brakes away what a spinning tyre can't use.
+				if (tcsEnabled && w.contact && drive * (w.spinRate * R - c.vLong) > 0.0f) {
+					const float lat = std::min(1.0f, std::fabs(w.slipAngle) / c.latPeak);
+					const float cap = c.maxF * std::clamp(0.97f - 0.45f * lat, 0.45f, 0.97f) * R;
+					const float kappa = std::fabs(w.spinRate * R - c.vLong) / std::max(std::fabs(c.vLong), kSlipRefSpeed);
+					if (kappa > c.peak * 0.8f) stopping += std::max(0.0f, std::fabs(drive) - cap);
+				}
+				// Parked: the brake beats both the engine and the road.
+				c.held = w.contact && stopping > std::fabs(drive) && std::fabs(c.vLong) < 0.4f && std::fabs(w.spinRate * R) < 0.5f;
+				float omega = w.spinRate + h * (torque[i] + drive) / inertia[i];
+				const float bite = h * stopping / inertia[i];
+				omega = std::fabs(omega) <= bite ? 0.0f : omega - signf(omega) * bite;
+				if (c.held || (handbrake_ && !w.front)) omega = 0.0f;
+				if (!w.contact) omega *= 1.0f - std::min(1.0f, 0.25f * h);
+				w.spinRate = omega;
+			}
+		}
+		tele_.driveForce = clutchTorque_ * G * eff / R;
+
+		// Pass 4: put the tyre forces on the car.
+		float frontSlip = 0, rearSlip = 0;
+		for (int i = 0; i < 4; ++i) {
+			Wheel& w = wheels_[i];
+			Patch& c = patch[i];
+			if (!w.contact) continue;
+			const float vLong = c.vLong, vLat = c.vLat, maxF = c.maxF;
+			const bool hb = handbrake_ && !w.front;
 
 			// --- Longitudinal ---
-			bool driven = spec_.drivetrain == Drivetrain::AWD || (spec_.drivetrain == Drivetrain::RWD ? !w.front : w.front);
-			float share = 0.0f;
-			if (driven) {
-				if (spec_.drivetrain == Drivetrain::AWD) share = (w.front ? spec_.frontTorqueShare : 1.0f - spec_.frontTorqueShare) * 0.5f;
-				else share = 0.5f;
+			float Fx = c.force;
+			if (c.held) {
+				const float hold = std::min(maxF, c.brake + (hb ? spec_.handbrakeForce * 0.5f : 0.0f));
+				Fx = std::clamp(-vLong * c.massShare / dt, -hold, hold);
 			}
-			bool hb = handbrake_ && !w.front;
-			float Fdrive = (hb && spec_.drivetrain != Drivetrain::FWD) ? 0.0f : driveForceTotal * share;
-			float FdriveRequested = Fdrive; // brake-based TCS absorbs the excess
-			if (tcsEnabled && Fdrive > 0.0f) {
-				// Traction control: keep drive inside what the tyre can take,
-				// leaving more for cornering the more the tyre is already sliding.
-				float lat = std::min(1.0f, std::fabs(w.slipAngle) / (spec_.peakSlipAngle * sp.slipScale));
-				float cap = maxF * std::clamp(0.97f - 0.45f * lat, 0.45f, 0.97f);
-				Fdrive = std::min(Fdrive, cap);
+			else if (std::fabs(vLong) < kSlipRefSpeed) {
+				// Don't push the car past the speed of its own wheel (standstill jitter).
+				const float limit = std::fabs(w.spinRate * R - vLong) * std::min(c.massShare, spec_.mass * 0.25f) / dt;
+				Fx = std::clamp(Fx, -limit, limit);
 			}
 
-			float brakeMag = brakePedal * spec_.brakeForce * (w.front ? spec_.brakeBias : 1.0f - spec_.brakeBias) * 0.5f * mech.brakeMul[i];
-			tele_.brakeWork[i] += brakeMag * std::fabs(vLong) * dt;
-			if (hb) brakeMag += spec_.handbrakeForce * 0.5f;
-			float Fbrake = 0.0f;
-			if (brakeMag > 0.0f) {
-				if (std::fabs(vLong) < 0.4f) Fbrake = std::clamp(-vLong * massShare / dt, -brakeMag, brakeMag);
-				else Fbrake = -signf(vLong) * brakeMag;
-			}
-			float Froll = -vLong * spec_.rollingResistance * sp.rolling * 0.25f;
+			const float kappa = (w.spinRate * R - vLong) / std::max(std::fabs(vLong), kSlipRefSpeed);
+			w.spinning = !c.held && kappa * signf(vLong) > c.peak * 2.0f;
+			w.locked = !c.held && std::fabs(vLong) > 1.0f && std::fabs(w.spinRate * R) < std::fabs(vLong) * 0.2f;
 
-			float Fx = Fdrive + Fbrake + Froll;
 			float latCap = 1.0f;
-			if (std::fabs(Fbrake) > maxF * 0.95f && std::fabs(vLong) > 1.0f) {
-				if (absEnabled && !hb) {
-					Fx = Fdrive + Froll - signf(vLong) * maxF * 0.92f;
-				}
-				else {
-					w.locked = true;
-					Fx = -signf(vLong) * maxF * spec_.slideGrip * sp.slideGrip;
-					latCap = 0.35f;
-				}
-			}
-			else if (std::fabs(Fx) > maxF) {
-				if (std::fabs(Fdrive) > std::fabs(Fbrake)) {
-					w.spinning = true;
-					latCap = 0.55f;
-				}
-				Fx = signf(Fx) * maxF * 0.94f;
-			}
-			if (hb) { latCap = std::min(latCap, 0.42f); w.locked = std::fabs(vLong) > 1.0f; }
+			if (w.spinning) latCap = 0.55f;
+			if (w.locked) latCap = 0.35f;
+			if (hb) latCap = std::min(latCap, 0.42f);
 
 			// --- Lateral ---
 			float slipAngle = std::atan2(vLat, std::max(std::fabs(vLong), 3.0f));
 			w.slipAngle = slipAngle;
-			float peak = spec_.peakSlipAngle * sp.slipScale;
-			float x = std::fabs(slipAngle) / peak;
-			float slide = std::min(1.0f, spec_.slideGrip * sp.slideGrip);
-			float curve = x < 1.0f ? std::sin(x * maths::kPi * 0.5f) : 1.0f - (1.0f - slide) * std::min(1.0f, (x - 1.0f) / 1.5f);
+			float x = std::fabs(slipAngle) / c.latPeak;
 			float usage = std::min(1.0f, std::fabs(Fx) / std::max(1.0f, maxF));
 			latCap = std::min(latCap, std::sqrt(std::max(0.08f, 1.0f - usage * usage)));
-			float Fy = -signf(slipAngle) * curve * maxF * latCap;
+			float Fy = -signf(slipAngle) * tyreCurve(x, c.latSlide) * maxF * latCap;
 			// Don't push past zero lateral velocity in one tick (standstill jitter).
-			float stopLimit = std::fabs(vLat) * massShare / dt;
+			float stopLimit = std::fabs(vLat) * c.massShare / dt;
 			Fy = std::clamp(Fy, -stopLimit, stopLimit);
 
 			w.longForce = Fx;
-			if (driven) {
-				// Drive the ground took: everything requested, unless the tyre is
-				// spinning, in which case only what grip allows.
-				float used = FdriveRequested;
-				if (w.spinning) used = signf(Fdrive) * std::min(std::fabs(Fdrive), maxF * 0.94f);
-				driveUsed_ += used;
-			}
 			w.latForce = Fy;
 
-			float h = dot(sub(pos, w.contactPoint), upV) * spec_.tireForceHeight;
-			pe::Vec3 applyAt = add(w.contactPoint, scale(upV, h));
-			physics_->applyImpulseAtPoint(body_, scale(add(scale(fwdG, Fx), scale(sideG, Fy)), dt), applyAt);
+			const SurfaceProps& sp = surfaceProps(w.surface);
+			const float roll = -vLong * spec_.rollingResistance * sp.rolling * 0.25f;
+			float above = dot(sub(pos, w.contactPoint), upV) * spec_.tireForceHeight;
+			pe::Vec3 applyAt = add(w.contactPoint, scale(upV, above));
+			physics_->applyImpulseAtPoint(body_, scale(add(scale(c.fwdG, Fx + roll), scale(c.sideG, Fy)), dt), applyAt);
 
 			// Visual/audio slip measure.
 			float s = std::max(0.0f, x - 0.7f) * 0.7f;
 			if (w.spinning) s += 0.8f;
 			if (w.locked) s += 0.8f;
 			w.slipRatio = std::clamp(s, 0.0f, 1.0f);
-			tele_.tyreWork[i] += (std::fabs(Fy) * std::fabs(vLat) + (w.spinning || w.locked ? std::fabs(Fx) * std::fabs(vLong) * 0.3f : 0.0f)) * dt;
+			tele_.tyreWork[i] += (std::fabs(Fy) * std::fabs(vLat) + (w.spinning || w.locked ? std::fabs(Fx) * std::fabs(w.spinRate * R - vLong) * 0.3f : 0.0f)) * dt;
 			if (w.front) frontSlip = std::max(frontSlip, x); else rearSlip = std::max(rearSlip, x);
-
-			if (!w.spinning) w.spinRate = w.locked ? 0.0f : vLong / spec_.wheelRadius;
 		}
 		tele_.frontSlip = frontSlip;
 		tele_.rearSlip = rearSlip;
+	}
+
+	void Vehicle::clearDamage() {
+		engineDamage = steeringDamage = suspensionDamage = steerBent = 0.0f;
+		for (float& d : wheelDamage) d = 0.0f;
+		dents = {};
+		lightsBroken = 0;
+	}
+
+	// `local`: the velocity change of the hit, in car space.
+	void Vehicle::applyImpact(pe::Vec3 local, float dSpinY) {
+		lastImpactAt = impactPoint(local, dSpinY, spec_.halfExtents);
+		if (damageLevel <= 0) return;
+		// Only hits into the car's front/back/sides bend the bodywork - landings and
+		// bottoming out are mostly vertical.
+		const float hit = std::hypot(local.x, local.z);
+		const bool sideways = hit > 4.0f && hit > std::fabs(local.y) * 0.6f;
+		// Coming down on the roof.
+		if (local.y < -4.0f && up().y < 0.3f) dents.add(dent::Roof, std::min(0.6f, (-local.y - 4.0f) / 10.0f));
+		if (sideways) {
+			dents.hit(lastImpactAt, std::min(1.0f, (hit - 3.5f) / 11.0f), spec_.halfExtents);
+			if (dents.at(dent::FrontLeft) > 0.35f) lightsBroken |= 1;
+			if (dents.at(dent::FrontRight) > 0.35f) lightsBroken |= 2;
+			if (dents.front() > 0.75f) lightsBroken |= 4;
+		}
+		if (arcade || damageLevel < 2) return;
+
+		if (sideways && hit > 5.0f) {
+			const float severity = (hit - 5.0f) * 0.03f;
+			const float nose = std::clamp(lastImpactAt.z / spec_.halfExtents.z, 0.0f, 1.0f);
+			engineDamage = std::min(1.0f, engineDamage + severity * nose * nose);
+			// The corner nearest the blow gets bent; a front one takes the steering with it.
+			int near = 0;
+			float best = 1e9f;
+			for (int i = 0; i < 4; ++i) {
+				const float d = std::hypot(wheels_[i].mountLocal.x - lastImpactAt.x, wheels_[i].mountLocal.z - lastImpactAt.z);
+				if (d < best) { best = d; near = i; }
+			}
+			wheelDamage[near] = std::min(1.0f, wheelDamage[near] + severity);
+			if (wheels_[near].front && std::fabs(lastImpactAt.x) > spec_.halfExtents.x * 0.4f) {
+				steeringDamage = std::min(1.0f, steeringDamage + severity * 0.6f);
+				steerBent = std::clamp(steerBent + (wheels_[near].left ? -severity : severity), -1.0f, 1.0f);
+			}
+		}
+		// Only really heavy landings hurt the suspension.
+		if (std::fabs(local.y) > 9.0f) suspensionDamage = std::min(1.0f, suspensionDamage + (std::fabs(local.y) - 9.0f) * 0.01f);
 	}
 
 	void Vehicle::postStep(float dt) {
@@ -587,24 +754,9 @@ namespace rally {
 			lastImpact = impact;  // sound / particles
 			lastImpactLocal = glm::inverse(q) * dv;
 			++impactCount;
-			pe::Vec3 local = glm::inverse(q) * dv;
-			// Damage only from hits into the car's front/back/sides - landings
-			// and bottoming out (mostly vertical) don't break anything.
-			float hit = std::sqrt(local.x * local.x + local.z * local.z);
-			if (hit > 5.0f) {
-				float severity = (hit - 5.0f) * 0.012f;
-				if (local.z < -2.5f) {          // pushed backwards: frontal hit
-					engineDamage = std::min(1.0f, engineDamage + severity);
-					if (hit > 9.0f) {
-						lightsBroken |= (local.x > 0.5f) ? 1 : (local.x < -0.5f) ? 2 : 3;
-						if (hit > 13.0f) lightsBroken |= 4;
-					}
-				}
-				if (std::fabs(local.x) > 3.0f) steeringDamage = std::min(1.0f, steeringDamage + severity * 0.5f);
-			}
-			// Only really heavy landings hurt the suspension.
-			if (std::fabs(local.y) > 9.0f) suspensionDamage = std::min(1.0f, suspensionDamage + (std::fabs(local.y) - 9.0f) * 0.01f);
+			applyImpact(lastImpactLocal, (glm::inverse(q) * b->angularVelocity).y - prevSpinY_);
 		}
+		prevSpinY_ = (glm::inverse(q) * b->angularVelocity).y;
 		pe::Vec3 accel = scale(sub(v, prevVelocity_), 1.0f / dt);
 		pe::Vec3 rightV = rotateVec(q, { -1, 0, 0 });
 		pe::Vec3 fwdV = rotateVec(q, { 0, 0, 1 });
@@ -646,5 +798,7 @@ namespace rally {
 		vis.damage = std::clamp((engineDamage + steeringDamage + suspensionDamage) / 3.0f, 0.0f, 1.0f);
 		vis.lightsBroken = lightsBroken;
 		vis.wheelMissing = mech.wheelOff;
+		vis.shifterOff = shifterOff_;
+		vis.dents = dents;
 	}
 }

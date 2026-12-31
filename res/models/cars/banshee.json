@@ -1,5 +1,33 @@
 {
-  "length": 5.205, "width": 2.385, "height": 2.035,
-  "wheelRadius": 0.437, "wheelWidth": 0.309, "trackHalf": 0.942, "frontAxleZ": 1.703, "rearAxleZ": -1.644,
-  "belt": 1.460, "roofY": 2.035, "cabFront": 1.197, "cabBack": -1.403, "roofFront": 0.797, "roofBack": -1.203
+  "length": 5.245,
+  "width": 1.968,
+  "height": 1.965,
+  "wheelRadius": 0.4,
+  "wheelWidth": 0.28,
+  "trackHalf": 0.845,
+  "frontAxleZ": 1.43,
+  "rearAxleZ": -1.43,
+  "belt": 1.228,
+  "roofY": 1.86,
+  "cabFront": 0.87,
+  "cabBack": -2.262,
+  "roofFront": 0.296,
+  "roofBack": -2.223,
+  "headlight": [
+    0.67,
+    0.864,
+    2.404
+  ],
+  "taillight": [
+    0.745,
+    0.988,
+    -2.27
+  ],
+  "lamps": [
+    0,
+    1.96,
+    0.355
+  ],
+  "number": true,
+  "source": "rally_suv_sertao"
 }

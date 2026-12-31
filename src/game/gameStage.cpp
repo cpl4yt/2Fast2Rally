@@ -3,16 +3,20 @@
 #include "core/input.h"
 #include "core/ui.h"
 #include "core/log.h"
+#include "core/anim.h"
 #include <pe/input/forceFeedback.h>
 #include <cmath>
 #include <ctime>
 #include <algorithm>
+#include <utility>
 
 namespace rally {
 	namespace ffb = pe::ffb;
 
 	namespace {
 		constexpr float kStep = 1.0f / 120.0f;
+		constexpr float kIntro = 2.3f;         // how long the camera circles in before the start
+		constexpr float kFinishOrbit = 0.9f;   // after the line, when it goes back out
 
 		CarVisual lerpVisual(const CarVisual& a, const CarVisual& b, float t) {
 			CarVisual v = b;
@@ -25,19 +29,20 @@ namespace rally {
 			v.rpm = a.rpm + (b.rpm - a.rpm) * t;
 			return v;
 		}
+	}
 
-		std::string todayString() {
-			char buf[32];
-			std::time_t t = std::time(nullptr);
-			std::strftime(buf, sizeof buf, "%Y-%m-%d", std::localtime(&t));
-			return buf;
-		}
+	std::string todayString() {
+		char buf[32];
+		std::time_t t = std::time(nullptr);
+		std::strftime(buf, sizeof buf, "%Y-%m-%d", std::localtime(&t));
+		return buf;
 	}
 
 	void Game::setMessage(const std::string& m, pe::Color c, float t) {
 		run_.message = m;
 		run_.messageColor = c;
 		run_.messageTimer = t;
+		run_.messageAge = 0;
 	}
 
 	const CarVisual& Game::displayCar() const {
@@ -46,6 +51,7 @@ namespace rally {
 
 	bool Game::startStage(int stageIndex, int carIndex, Weather w, TimeOfDay t, Role role, bool online, const nlohmann::json* resume) {
 		endStage();
+		arcadeMode_ = std::exchange(arcadeNext_, false);
 		if (stageDefs_.empty() || cars_.empty()) return false;
 		stageIndex_ = std::clamp(stageIndex, 0, (int)stageDefs_.size() - 1);
 		carIndex_ = std::clamp(carIndex, 0, (int)cars_.size() - 1);
@@ -58,7 +64,7 @@ namespace rally {
 		float s = ui::s();
 		ui::text("LOADING", pe::ui::screenSize().x * 0.5f, pe::ui::screenSize().y * 0.42f, 70 * s, ui::kAccent, ui::Center, true);
 		ui::text(stageDefs_[stageIndex_].name + "  -  " + cars_[carIndex_].name, pe::ui::screenSize().x * 0.5f, pe::ui::screenSize().y * 0.52f, 34 * s, ui::kText, ui::Center);
-		ui::text(role == Role::Driver ? "You are the DRIVER" : "You are the NAVIGATOR", pe::ui::screenSize().x * 0.5f, pe::ui::screenSize().y * 0.58f, 28 * s, ui::kTextDim, ui::Center);
+		ui::text(arcadeMode_ ? "Beat the clock!" : role == Role::Driver ? "You are the DRIVER" : "You are the NAVIGATOR", pe::ui::screenSize().x * 0.5f, pe::ui::screenSize().y * 0.58f, 28 * s, ui::kTextDim, ui::Center);
 		pe::ui::flush();
 		app().window().present();
 		app().window().clear(pe::Color{ 0, 0, 0, 255 });
@@ -84,24 +90,40 @@ namespace rally {
 		physics_.setTerrain([this](float x, float z) { return stage_.heightAt(x, z); }, true);
 		RoadSample s0 = stage_.sampleAt(stage_.startS - 12.0f);
 		float yaw = std::atan2(s0.dir.x, s0.dir.y);
-		car_.init(physics_, cars_[carIndex_], { s0.pos.x, s0.pos.y + 0.8f, s0.pos.z }, yaw);
-		car_.transmission = auto_.hTest ? 2 : ((run_.aiDriver || run_.role != Role::Driver) ? 0 : settings().transmission);
+		car_.arcade = arcadeMode_;
+		car_.nitro = false;
+		car_.damageLevel = settings().damage;
+		car_.init(physics_, arcadeMode_ ? arcadeSpec(cars_[carIndex_]) : cars_[carIndex_], { s0.pos.x, s0.pos.y + 0.8f, s0.pos.z }, yaw);
+		car_.transmission = auto_.hTest ? 2 : ((run_.aiDriver || arcadeMode_ || run_.role != Role::Driver) ? 0 : settings().transmission);
 		hTestState_ = 0; hTestTimer_ = 0;
 		car_.absEnabled = settings().abs;
 		car_.tcsEnabled = settings().tcs || run_.aiDriver;
-		car_.antiFlip = settings().antiFlip;
+		car_.antiFlip = settings().antiFlip || arcadeMode_;
 		car_.engineEnabled = false;
 		carRender_.build(cars_[carIndex_]);
 		synth::loadEnginePack("res/audio/cars/" + cars_[carIndex_].soundPack);
 		heardEngine_ = false; heardLights_ = 0; stoneTimer_ = 0; cheerCooldown_ = 0;
 		headPrevVel_ = headOff_ = headVel_ = headJitter_ = {}; headShake_ = 0; headSeenImpact_ = 0;
 		fadeIn_ = 1.3f;
+		hud_ = HudMotion{};
+		introT_ = resume ? kIntro : 0.0f;
+		orbitAngle_ = 0; orbiting_ = false; finishBlend_ = 0;
+		soundsFresh_ = true;
+		airTime_ = camDip_ = camDipVel_ = camShake_ = camRoll_ = dipSpeed_ = 0;
+		if (arcadeMode_) { arcade_.start(stage_, cars_[carIndex_], (ArcadeDifficulty)arcadeDifficulty_); arcadeHud_ = ArcadeHud{}; arcadeHud_.lastTick = (int)std::ceil(arcade_.clock); }
 		if (careerMode_ && career_.car()) career_.applyEffects(*career_.car(), car_, cars_[carIndex_]);
 		particles_.clear();
 		tyreMarks_.clear();
 		snapshots_.clear();
 		accumulator_ = 0;
 		seenBackfire_ = seenShift_ = seenImpact_ = 0;
+
+		if (auto_.damagePercent > 0) {
+			const float k = auto_.damagePercent * 0.01f;
+			const std::pair<int, float> bent[] = { { dent::Front, 0.8f }, { dent::FrontLeft, 1.0f }, { dent::FrontRight, 0.4f }, { dent::Left, 0.8f }, { dent::RearRight, 0.7f }, { dent::Roof, 0.5f } };
+			for (const auto& [zone, much] : bent) car_.dents.atLeast(zone, much * k);
+			if (k > 0.6f) car_.lightsBroken |= 1;
+		}
 
 		// Settle the suspension before anyone sees it.
 		DriveInput hold; hold.brake = 1; hold.handbrake = true;
@@ -140,7 +162,7 @@ namespace rally {
 		if (online) session_.sendStageEvent({ {"kind", "loaded"} });
 
 		camInit_ = false;
-		camMode_ = settings().defaultCamera;
+		camMode_ = arcadeMode_ ? 0 : settings().defaultCamera;   // arcade is played from behind
 		navView_ = auto_.navView >= 0 ? auto_.navView : 0;
 		synth::setPaused(false);
 		screen_ = Screen::Stage;
@@ -184,7 +206,7 @@ namespace rally {
 		if (input::pressed(Action::Debug)) debugOverlay_ = !debugOverlay_;
 		if (inputs().pressed(pe::Key::F5) && driver) {
 			reloadCars();
-			if (carIndex_ < (int)cars_.size()) { car_.applySpec(cars_[carIndex_]); setMessage("Car tuning reloaded", ui::kAccent); }
+			if (carIndex_ < (int)cars_.size()) { car_.applySpec(arcadeMode_ ? arcadeSpec(cars_[carIndex_]) : cars_[carIndex_]); setMessage("Car tuning reloaded", ui::kAccent); }
 		}
 
 		// --- Phases ---
@@ -295,10 +317,14 @@ namespace rally {
 		if (!run_.paused) {
 			bool backfire = false;
 			if (driver) { if (run_.backfireSeq != seenBackfire_) { backfire = true; } }
-			particles_.emitForCar(dv, cars_[carIndex_], dt, cfg.particleQuality, backfire);
+			particles_.emitForCar(dv, cars_[carIndex_], dt, cfg.particleQuality, backfire, world_.env().wetness);
+			particles_.emitEngineSmoke(dv, cars_[carIndex_], dt, cfg.particleQuality);
+			updateEffects(dt);
+			if (arcadeMode_) arcadeFrame(dt);
 			particles_.update(dt);
 			tyreMarks_.update(dv, cars_[carIndex_], [this](float x, float z) { return stage_.visualHeightAt(x, z); });
 		}
+		updateHudMotion(run_.paused ? 0.0f : dt);
 		updateCamera(dt);
 		if (cockpitCluster()) {
 			// Gauges into a texture for the 3D instrument cluster behind the wheel.
@@ -308,6 +334,15 @@ namespace rally {
 			endPicture();
 		}
 		drawStage3D(run_.paused ? 0.0f : dt);
+		{
+			// Cuts between the outside and the car's inside go through black.
+			const bool inCar = (run_.role == Role::Driver && camMode_ >= 2) || (run_.role == Role::Navigator && navView_ != 1);
+			float cut = 1.0f;
+			if (run_.phase == RunPhase::Countdown || run_.phase == RunPhase::Running) cut = std::fabs(introT_ - kIntro);
+			else if (run_.phase == RunPhase::Finished) cut = std::fabs(run_.finishedFor - kFinishOrbit);
+			if (inCar && galleryCam_ < 0 && introT_ < kIntro + 0.5f && cut < 0.2f)
+				pe::ui::canvas().rect({ 0, 0, pe::ui::screenSize().x, pe::ui::screenSize().y }, maths::fade(pe::Color{ 0, 0, 0, 255 }, 1.0f - cut / 0.2f));
+		}
 		if (!hideHud_) drawHud();
 		if (fadeIn_ > 0.0f) {
 			pe::ui::canvas().rect({ 0, 0, pe::ui::screenSize().x, pe::ui::screenSize().y }, maths::fade(pe::Color{ 0, 0, 0, 255 }, std::min(1.0f, fadeIn_)));
@@ -319,6 +354,7 @@ namespace rally {
 	// Fixed step
 	// ------------------------------------------------------------------
 	void Game::driverInput(DriveInput& in, float dt) {
+		if (auto_.idle && run_.phase == RunPhase::Running) return;
 		if (auto_.hTest && run_.phase == RunPhase::Running) {
 			// Scripted H-pattern driver for testing: AI steers and picks the
 			// speed, this works clutch, gears and throttle like a person would.
@@ -351,7 +387,19 @@ namespace rally {
 			if (!car_.engineRunning()) { in.clutch = 1.0f; in.hGear = 0; in.ignition = true; hTestState_ = 0; hTestTimer_ = 0; ++hTestStalls_; }
 			return;
 		}
-		if (run_.aiDriver) aiDrive(in);
+		if (run_.aiDriver) {
+			aiDrive(in);
+			if (auto_.wild && run_.phase == RunPhase::Running && aiReverse_ <= 0.0f) {
+				// Test driver: along the verge on the straights, handbrake turns in the corners.
+				const float bend = stage_.sampleAt(run_.progress + 12.0f).curvature, speed = car_.speed();
+				if (std::fabs(bend) > 0.02f && speed > 10.0f) {
+					in.handbrake = std::fmod(run_.stageTime, 1.6) < 0.35;
+					in.throttle = 1.0f; in.brake = 0.0f;
+					in.steer = std::clamp(in.steer * 1.5f, -1.0f, 1.0f);
+				}
+				else if (std::fabs(bend) < 0.006f) in.steer = std::clamp(in.steer + (stage_.halfWidth() - 0.9f - run_.lateral) * 0.06f, -1.0f, 1.0f);
+			}
+		}
 		else in = input::drive();
 		// Button presses are edges: the fixed-step loop can run several
 		// physics steps per frame, but a press must only count once.
@@ -376,6 +424,8 @@ namespace rally {
 		}
 
 		stage_.nearbyStatics(car_.position(), 30.0f, statics_);
+		car_.nitro = arcadeMode_ && arcade_.boosting && run_.phase == RunPhase::Running;
+		car_.damageLevel = settings().damage;
 		car_.update(h, in, stage_);
 		physics_.step(h, statics_);
 		car_.postStep(h);
@@ -383,21 +433,41 @@ namespace rally {
 		if (car_.pendingShift) { car_.pendingShift = false; ++run_.shiftSeq; synth::triggerShift(); }
 		if (car_.pendingBackfires > 0) { synth::triggerBackfire(car_.pendingBackfires); car_.pendingBackfires = 0; ++run_.backfireSeq; }
 		if (car_.pendingBlowOff) { car_.pendingBlowOff = false; synth::triggerBlowOff(); }
-		if (car_.pendingGrind) { car_.pendingGrind = false; synth::triggerShift(); synth::triggerImpact(0.18f); setMessage("Crunch! Press the clutch to change gear", ui::kBad, 1.5f); }
+		if (car_.pendingGrind) { car_.pendingGrind = false; synth::playEffect("grind", 0.8f); setMessage("Crunch! Press the clutch to change gear", ui::kBad, 1.5f); }
 		if (car_.pendingStall) { car_.pendingStall = false; synth::triggerShift(); setMessage("STALLED - clutch in or neutral, then Ignition (I)", ui::kBad, 3.0f); }
+		if (car_.pendingShifterOff) {
+			car_.pendingShifterOff = false;
+			synth::playEffect("part_fall");
+			setMessage(car_.transmission == 0 ? "The gear lever came off!" : "The gear lever came off! Stuck in this gear", ui::kBad, 4.0f);
+		}
+		float crash = 0.0f;   // into the bodywork, not a landing
 		if (car_.lastImpact > 0.0f) {
+			crash = std::hypot(car_.lastImpactLocal.x, car_.lastImpactLocal.z);
 			float strength = std::clamp((car_.lastImpact - 2.5f) / 10.0f, 0.15f, 1.0f);
 			synth::triggerImpact(strength);
+			if (crash > 2.0f) hitSound(car_.position() + car_.rotation() * car_.lastImpactAt, strength);
 			run_.impactStrength = strength;
 			++run_.impactSeq;
-			particles_.emitImpact(car_.position(), pe::Color{ 150, 140, 120, 180 }, 10);
+			const pe::Vec3 at = car_.position() + car_.rotation() * car_.lastImpactAt;
+			particles_.emitImpact(at, pe::Color{ 150, 140, 120, 180 }, 10);
+			if (settings().particleQuality > 0) {
+				particles_.emitSparks(at, car_.velocity(), (int)(8 + 40 * strength));
+				if (car_.damageLevel > 0 && crash > 4.0f) particles_.emitDebris(at, car_.velocity(), cars_[carIndex_].bodyColor, (int)(4 + 30 * strength));
+			}
 			car_.lastImpact = 0.0f;
 		}
 		if (careerMode_ && career_.car() && run_.role == Role::Driver) {
 			bool rough = false;
 			for (int i = 0; i < 4; ++i) if (car_.wheel(i).contact && surfaceProps(car_.wheel(i).surface).loose) rough = true;
 			bool running = run_.phase == RunPhase::Running || run_.phase == RunPhase::Finished;
-			for (const std::string& m : career_.simulate(*career_.car(), car_, cars_[carIndex_], h, running, rough)) setMessage(m, ui::kBad, 3.0f);
+			for (const std::string& m : career_.simulate(*career_.car(), car_, cars_[carIndex_], h, running, rough)) {
+				setMessage(m, ui::kBad, 3.0f);
+				const auto says = [&](const char* word) { return m.find(word) != std::string::npos; };
+				if (says("Puncture")) synth::playEffect("puncture");
+				else if (says("fell off")) synth::playEffect("part_fall");
+				else if (says("Timing belt")) synth::playEffect("belt_snap");
+				else if (says("seized")) synth::playEffect("engine_seize");
+			}
 		}
 
 		if (run_.phase == RunPhase::Running) {
@@ -405,10 +475,11 @@ namespace rally {
 		}
 		run_.simClock += h;
 		updateProgress();
+		if (arcadeMode_ && run_.phase == RunPhase::Running) arcadeStep(h, in, crash);
 
 		if (run_.phase == RunPhase::Running && !run_.aiDriver && input::pressed(Action::Reset)) resetToRoad(true, "Reset");
 		// The AI can't reverse out of trouble: if it's been stuck, put it back.
-		if (run_.phase == RunPhase::Running && run_.aiDriver) {
+		if (run_.phase == RunPhase::Running && run_.aiDriver && !auto_.idle) {
 			bool slow = std::fabs(car_.speed()) < 1.0f;
 			aiStuckTimer_ = slow ? aiStuckTimer_ + h : (aiReverse_ > 0.0f ? aiStuckTimer_ : 0.0f);
 			// After a moment stuck, try reversing out before giving up.
@@ -442,7 +513,7 @@ namespace rally {
 
 		if (run_.phase == RunPhase::Running) {
 			// Splits.
-			if (run_.splitIndex < 2 && run_.progress >= stage_.splitS[run_.splitIndex] && prev < stage_.splitS[run_.splitIndex] + 50) {
+			if (!arcadeMode_ && run_.splitIndex < 2 && run_.progress >= stage_.splitS[run_.splitIndex] && prev < stage_.splitS[run_.splitIndex] + 50) {
 				run_.splitTimes[run_.splitIndex] = (float)(run_.stageTime + run_.penalties);
 				auto best = leaderboard_.bestSplits(stage_.def.id);
 				std::string msg = "SPLIT " + std::to_string(run_.splitIndex + 1) + "  " + ui::formatTime(run_.splitTimes[run_.splitIndex]);
@@ -459,7 +530,10 @@ namespace rally {
 				cue("split");
 			}
 			// Finish.
-			if (run_.progress >= stage_.finishS && std::fabs(run_.lateral) < hw + 15.0f) finishRun();
+			if (run_.progress >= stage_.finishS && std::fabs(run_.lateral) < hw + 15.0f) {
+				if (arcadeMode_) { arcadeEnd(); return; }
+				finishRun();
+			}
 
 			// Off-road / cut tracking.
 			bool onRoad = std::fabs(run_.lateral) < hw + 1.2f;
@@ -467,7 +541,7 @@ namespace rally {
 				// Rejoined much further along the road than the distance we
 				// actually drove off it: that's a cut corner.
 				float gain = run_.progress - run_.lastOnRoadS;
-				if (run_.offRoadTimer > 0.0f && gain > 25.0f && gain > run_.offRoadDist * 1.3f) {
+				if (!arcadeMode_ && run_.offRoadTimer > 0.0f && gain > 25.0f && gain > run_.offRoadDist * 1.3f) {
 					run_.cuts++;
 					run_.penalties += 2.0;
 					setMessage("Corner cut  +2s", ui::kBad, 2.0f);
@@ -485,8 +559,9 @@ namespace rally {
 			run_.lostTimer = lost ? run_.lostTimer + kStep : 0.0f;
 			if (auto_.selfTest && run_.lostTimer > 2.0f && run_.lostTimer < 2.0f + kStep * 1.5f && resetShots_ < 4)
 				pendingShot_ = auto_.shotPrefix + "_lost" + std::to_string(resetShots_++) + ".png";
-			if (run_.lostTimer > 2.5f) { run_.lostTimer = 0; resetToRoad(true, "Off course"); }
-			if (car_.timeUpsideDown > 3.0f) resetToRoad(true, "Rolled");
+			// Arcade mode doesn't leave anyone sitting in a ditch.
+			if (run_.lostTimer > (arcadeMode_ ? 1.0f : 2.5f)) { run_.lostTimer = 0; resetToRoad(true, "Off course"); }
+			if (car_.timeUpsideDown > (arcadeMode_ ? 0.8f : 3.0f)) resetToRoad(true, "Rolled");
 		}
 
 		// Notes: passed / missed, HUD queue cleanup.
@@ -507,13 +582,18 @@ namespace rally {
 		float s = std::max(stage_.startS - 10.0f, run_.progress - 6.0f);
 		RoadSample rs = stage_.sampleAt(s);
 		float yaw = std::atan2(rs.dir.x, rs.dir.y);
-		car_.resetTo({ rs.pos.x, rs.pos.y + 0.9f, rs.pos.z }, yaw);
+		car_.resetTo({ rs.pos.x, rs.pos.y + 0.9f, rs.pos.z }, yaw, arcadeMode_ ? 9.0f : 0.0f);
 		run_.hint = -1;
 		run_.offRoadTimer = 0;
 		run_.offRoadDist = 0;
 		run_.lostTimer = 0;
 		run_.lastOnRoadS = s;
-		if (penalty && run_.phase == RunPhase::Running) {
+		if (arcadeMode_) {
+			// It costs the combo and the time it took, nothing more.
+			arcade_.reset();
+			run_.resets++;
+		}
+		else if (penalty && run_.phase == RunPhase::Running) {
 			cue("penalty");
 			run_.penalties += 5.0;
 			run_.resets++;
@@ -630,6 +710,7 @@ namespace rally {
 		in.brake = std::clamp((speed - vmax) * 0.25f, 0.0f, 1.0f);
 		if (speed < 3.0f && run_.phase == RunPhase::Running) { in.throttle = std::max(in.throttle, 0.6f); in.brake = 0; }
 		in.handbrake = false;
+		in.nitro = arcadeMode_ && speed > 8.0f && vmax - speed > 4.0f && std::fabs(in.steer) < 0.25f && arcade_.nitro > (arcade_.boosting ? 0.0f : 0.35f);
 		// Backing out of trouble: reverse with opposite lock.
 		if (aiReverse_ > 0.0f && run_.phase == RunPhase::Running) {
 			aiReverse_ -= 1.0f / 120.0f;
@@ -661,6 +742,7 @@ namespace rally {
 		if (c.called && !(fromNetwork && !c.passed)) return;
 		bool alreadyCalled = c.called;
 		c.called = true;
+		if (!alreadyCalled) carRender_.turnPage();
 		const PaceNote& n = notes_[idx];
 		float dist = n.s - run_.progress;
 		float speed = std::max(4.0f, std::fabs(displayCar().speed));
@@ -757,6 +839,71 @@ namespace rally {
 	// ------------------------------------------------------------------
 	// Camera & audio
 	// ------------------------------------------------------------------
+	void Game::updateEffects(float dt) {
+		const CarVisual& v = displayCar();
+		const int quality = settings().particleQuality;
+		// Landing after a jump: a ring of dust, and the camera sinks.
+		if (v.wheelContact == 0) { airTime_ += dt; dipSpeed_ = std::max(dipSpeed_, -v.velocity.y); }
+		else {
+			if (airTime_ > 0.25f && dipSpeed_ > 1.0f) {
+				const float hard = std::min(1.0f, dipSpeed_ / 8.0f);
+				camDipVel_ -= 3.2f * hard;
+				headVel_.y -= 0.7f * hard;
+				camShake_ = std::max(camShake_, 0.10f * hard);
+				synth::playEffect("landing", 0.3f + 0.7f * hard);
+				bumpCooldown_ = 0.4f;
+				const Surface under = (Surface)v.wheelSurface[0];
+				if (quality > 0) particles_.emitLanding(v.position - pe::Vec3{ 0, cars_[carIndex_].halfExtents.y, 0 }, v.velocity, surfaceProps(under).dust, hard * (quality > 1 ? 1.0f : 0.4f));
+			}
+			airTime_ = dipSpeed_ = 0;
+		}
+		// Confetti cannons for the first seconds after the finish.
+		if (run_.phase == RunPhase::Finished && run_.finishedFor < 3.5f && quality > 0 && !(arcadeMode_ && arcade_.timeUp)) {
+			const float before = run_.finishedFor - dt;
+			for (float at : { 0.0f, 0.7f, 1.3f, 2.1f, 2.9f }) {
+				if (before >= at || run_.finishedFor < at) continue;
+				const pe::Vec3 side = maths::at(glm::mat4_cast(v.rotation), pe::Vec3{ 1, 0, 0 });
+				for (float s : { -1.0f, 1.0f }) particles_.emitConfetti(v.position + side * (4.0f * s) + pe::Vec3{ 0, 0.5f, 0 }, v.velocity * 0.8f + side * (-2.5f * s) + pe::Vec3{ 0, 9, 0 }, quality > 1 ? 70 : 25);
+			}
+		}
+	}
+
+	// Before the start the camera flies round the car and settles behind it (or
+	// cuts to the inside); after the finish it goes round it once more.
+	void Game::orbitCamera(float dt, bool inCar) {
+		const CarVisual& v = displayCar();
+		const bool waiting = run_.phase == RunPhase::WaitingPartner && introT_ < kIntro;
+		if (waiting) orbitAngle_ += dt * 0.15f;
+		if (!run_.paused && run_.phase == RunPhase::Countdown) introT_ += dt;
+		if (run_.phase == RunPhase::Running && introT_ < kIntro + 1.0f) introT_ += dt;
+		const bool intro = waiting || (run_.phase == RunPhase::Countdown && introT_ < kIntro);
+		const float after = run_.phase == RunPhase::Finished ? run_.finishedFor - kFinishOrbit : -1.0f;
+		orbiting_ = intro || after >= 0.0f;
+		if (!orbiting_) return;
+
+		float angle, back, height, own;   // own: how much of the usual camera is left
+		if (intro) {
+			const float t = anim::smooth(introT_ / kIntro);
+			angle = (2.7f + orbitAngle_) * (1.0f - t);
+			back = 8.0f - 1.6f * t; height = 1.1f + 1.2f * t;
+			own = inCar ? 0.0f : anim::smooth((introT_ / kIntro - 0.6f) / 0.4f);
+		}
+		else {
+			angle = 0.6f + 0.32f * after;
+			back = 6.6f; height = 1.7f;
+			own = inCar ? 0.0f : 1.0f - anim::smooth(after / 1.2f);
+		}
+		// A long narrow loop rather than a circle: it stays over the road, clear of the trees.
+		const pe::Vec3 ahead = { std::sin(camYaw_), 0, std::cos(camYaw_) }, side = { ahead.z, 0, -ahead.x };
+		const float wide = std::min(back, stage_.halfWidth() + 1.0f);
+		pe::Vec3 at = v.position - ahead * (std::cos(angle) * back) - side * (std::sin(angle) * wide) + pe::Vec3{ 0, height, 0 };
+		at.y = std::max(at.y, stage_.heightAt(at.x, at.z) + 0.5f);
+		cam_.position = glm::mix(at, cam_.position, own);
+		cam_.target = glm::mix(v.position + pe::Vec3{ 0, 0.6f, 0 }, cam_.target, own);
+		cam_.up = { 0, 1, 0 };
+		cam_.fovY = 55.0f + (cam_.fovY - 55.0f) * own;
+	}
+
 	void Game::updateCamera(float dt) {
 		const CarVisual& v = displayCar();
 		pe::Mat4 rot = glm::mat4_cast(v.rotation);
@@ -777,9 +924,11 @@ namespace rally {
 		else mode = navView_ == 1 ? 0 : 4; // navigator: chase or co-driver seat
 		float speed = glm::length(v.velocity);
 		float fov = settings().fov + std::clamp(speed - 15.0f, 0.0f, 30.0f) * 0.2f;
+		if (arcadeMode_) fov += 12.0f * arcadeHud_.boost;
 
 		// Gallery / photo cameras (marketing screenshots).
 		if (galleryCam_ >= 0) {
+			orbiting_ = false;
 			pe::Vec3 f = maths::unit(pe::Vec3{ fwd.x, 0, fwd.z });
 			pe::Vec3 rt = { -f.z, 0, f.x }; // car's right, flattened
 			pe::Vec3 c = v.position;
@@ -812,7 +961,7 @@ namespace rally {
 			pe::Vec3 force = ((target - headOff_) * 90.0f) - headVel_ * 12.0f;
 			headVel_ = headVel_ + force * st;
 			headOff_ = headOff_ + headVel_ * st;
-			if (run_.impactSeq != headSeenImpact_) { headSeenImpact_ = run_.impactSeq; headShake_ = std::max(headShake_, run_.impactStrength * 0.05f); }
+			if (run_.impactSeq != headSeenImpact_) { headSeenImpact_ = run_.impactSeq; headShake_ = std::max(headShake_, run_.impactStrength * 0.05f); camShake_ = std::max(camShake_, run_.impactStrength * 0.28f); }
 			int loose = 0;
 			for (int i = 0; i < 4; ++i) if ((v.wheelContact & (1 << i)) && surfaceProps((Surface)v.wheelSurface[i]).loose) ++loose;
 			float rough = (loose / 4.0f) * std::min(1.0f, speed / 30.0f) * 0.004f;
@@ -845,7 +994,16 @@ namespace rally {
 			if (camPos_.y < ground) camPos_.y = ground;
 			cam_.position = camPos_;
 			cam_.target = (v.position + pe::Vec3{ 0, 0.9f, 0 }) + flat * 2.5f;
-			cam_.up = { 0, 1, 0 };
+			// It leans into corners, sinks on landings and shakes on hits.
+			const float amount = settings().headMovement, st = std::min(dt, 0.05f);
+			camDipVel_ += (-camDip_ * 120.0f - camDipVel_ * 10.0f) * st;
+			camDip_ += camDipVel_ * st;
+			camRoll_ = anim::follow(camRoll_, std::clamp(dy * 0.28f, -0.07f, 0.07f), 5.0f, dt);
+			camShake_ = anim::follow(camShake_, 0.0f, 6.0f, dt);
+			const pe::Vec3 shake = pe::Vec3{ randomInt(-100, 100), randomInt(-100, 100), randomInt(-100, 100) } * (0.01f * camShake_ * (run_.paused ? 0.0f : 1.0f));
+			cam_.position += (shake + pe::Vec3{ 0, camDip_, 0 }) * amount;
+			cam_.target += (shake * 0.6f + pe::Vec3{ 0, camDip_ * 0.5f, 0 }) * amount;
+			cam_.up = maths::at(maths::turn(flat, camRoll_ * amount), pe::Vec3{ 0, 1, 0 });
 			break;
 		}
 		case 2: attach(carRender_.bonnetEye(), 0.04f); fov -= 4; break;
@@ -853,7 +1011,7 @@ namespace rally {
 		case 4: attach(carRender_.codriverEye(), 0.1f); fov -= 6; break;
 		}
 		cam_.fovY = fov;
-		
+		orbitCamera(dt, mode >= 2);
 	}
 
 	void Game::updateAudio(float dt) {
@@ -895,7 +1053,49 @@ namespace rally {
 		bool engineOn = localCar ? car_.engineRunning() : true;
 		p.engineOn = engineOn;
 		p.interior = (run_.role == Role::Driver && camMode_ >= 2) || (run_.role == Role::Navigator && navView_ != 1);
+		const Environment& weather = world_.env();
+		p.wet = contact && weather.wetness > 0.3f && !weather.snowfall ? std::min(1.0f, weather.wetness) * contact / 4.0f : 0.0f;
+		p.bridge = contact && stage_.sampleAt(run_.progress).bridge ? 1.0f : 0.0f;
+		p.drag = contact && v.wheelMissing ? 1.0f : 0.0f;
+		p.brakeSqueal = contact && v.brake > 0.4f && p.speed > 0.8f && p.speed < 9.0f ? v.brake : 0.0f;
+		if (localCar && careerMode_ && career_.car()) p.steam = std::clamp((career_.car()->engineTemp - 108.0f) / 20.0f, 0.0f, 1.0f);
+
+		// The stage around the car: its own ambience and the crowd, unless recorded ones exist.
+		const bool recordedAmbience = sfx_.hasLoop("day") || sfx_.hasLoop("night") || sfx_.hasLoop(stage_.def.environment)
+			|| sfx_.hasLoop(stage_.def.environment + (weather.night ? "_night" : "_day"));
+		if (!recordedAmbience) {
+			const std::string& setting = stage_.def.environment;
+			p.ambience = setting == "snow" ? 4 : weather.night ? 2 : setting == "mountain" ? 3 : 1;
+			p.ambienceGain = cfg.effectsVolume * (weather.precipitation ? 0.25f : 0.5f);
+		}
+		float nearest = 1e9f;
+		for (float s : stage_.spectatorS) nearest = std::min(nearest, std::fabs(s - run_.progress));
+		const float near = std::clamp(1.0f - nearest / 140.0f, 0.0f, 1.0f);
+		if (!sfx_.hasLoop("crowd")) p.crowd = near * near * cfg.effectsVolume * 0.7f;
 		synth::setParams(p);
+
+		// --- One-off noises the car makes: heard from what changed since last frame ---
+		const float shattered = std::max(v.dents.front(), v.dents.at(dent::Roof) * 1.5f);
+		const int cracks = shattered > 0.81f ? 3 : shattered > 0.53f ? 2 : shattered > 0.25f ? 1 : 0;
+		bumpCooldown_ -= dt;
+		hitCooldown_ -= dt;
+		if (!soundsFresh_ && !run_.paused && dt > 0.0f) {
+			if (v.wheelMissing & ~heardWheels_) synth::playEffect("wheel_off");
+			if (cracks > heardCracks_) synth::playEffect("windscreen", 0.8f);
+			if (v.handbrake && !heardHandbrake_) synth::playEffect("handbrake", 0.45f);
+			float jolt = 0.0f;   // fastest a wheel is being shoved up into its arch, m/s
+			for (int i = 0; i < 4; ++i)
+				if (v.wheelContact & (1 << i)) jolt = std::max(jolt, (heardOffset_[i] - v.wheelOffset[i]) / dt);
+			if (jolt > 0.9f && p.speed > 4.0f && bumpCooldown_ <= 0.0f) {
+				synth::playEffect("bump", std::min(0.8f, 0.15f + (jolt - 0.9f) * 0.3f));
+				bumpCooldown_ = 0.14f;
+			}
+		}
+		for (int i = 0; i < 4; ++i) heardOffset_[i] = v.wheelOffset[i];
+		heardWheels_ = v.wheelMissing;
+		heardCracks_ = cracks;
+		heardHandbrake_ = v.handbrake;
+		soundsFresh_ = false;
 
 		// Recorded one-shots for events the synth has no sound for.
 		if (localCar && engineOn != heardEngine_) synth::playEffect(engineOn ? "starter" : "stall");
@@ -919,12 +1119,10 @@ namespace rally {
 			for (std::string c : { base + tod, base, std::string(tod + 1) }) if (sfx_.hasLoop(c)) { amb = c; break; }
 			float muffle = p.interior ? 0.55f : 1.0f;
 			sfx_.setAmbience(amb, cfg.effectsVolume * 0.5f * muffle * (run_.paused ? 0.0f : 1.0f));
-			float nearest = 1e9f;
-			for (float s : stage_.spectatorS) nearest = std::min(nearest, std::fabs(s - run_.progress));
-			float crowd = std::clamp(1.0f - nearest / 140.0f, 0.0f, 1.0f);
-			sfx_.setCrowd(crowd * crowd * cfg.effectsVolume * 0.8f * muffle * (run_.paused ? 0.0f : 1.0f));
+			sfx_.setCrowd(near * near * cfg.effectsVolume * 0.8f * muffle * (run_.paused ? 0.0f : 1.0f));
 			if (nearest < 25.0f && p.speed > 12.0f && cheerCooldown_ <= 0.0f) {
 				sfx_.play("cheer", cfg.effectsVolume * 0.8f * muffle, 0.05f);
+				if (randomInt(0, 2) == 0) synth::playEffect("horn", 0.3f);
 				cheerCooldown_ = 8.0f;
 			}
 			cheerCooldown_ = std::max(0.0f, cheerCooldown_ - dt);
@@ -936,11 +1134,29 @@ namespace rally {
 			const CarStatePacket& last = snapshots_.back().pkt;
 			if (last.backfireSeq != seenBackfire_) { seenBackfire_ = last.backfireSeq; synth::triggerBackfire(3); }
 			if (last.shiftSeq != seenShift_) { seenShift_ = last.shiftSeq; synth::triggerShift(); }
-			if (last.impactSeq != seenImpact_) { seenImpact_ = last.impactSeq; synth::triggerImpact(last.impactStrength); }
+			if (last.impactSeq != seenImpact_) { seenImpact_ = last.impactSeq; synth::triggerImpact(last.impactStrength); hitSound(v.position, last.impactStrength); }
 		}
 		else {
 			seenBackfire_ = run_.backfireSeq;
 		}
+	}
+
+	void Game::hitSound(pe::Vec3 at, float strength) {
+		if (hitCooldown_ > 0.0f) return;   // one crash is many physics hits
+		hitCooldown_ = 0.15f;
+		const float gain = 0.35f + 0.65f * strength;
+		const char* sound = "hit_ground";
+		PropKind kind;
+		if (stage_.nearestProp(at, 1.6f, kind)) {
+			if (kind >= PropKind::Rock1 && kind <= PropKind::Rock4) sound = "hit_rock";
+			else if (kind == PropKind::Post || kind == PropKind::Flag || kind == PropKind::FlagFinish) sound = "hit_post";
+			else if (kind == PropKind::BarrierRed || kind == PropKind::BarrierWhite) sound = "hit_barrier";
+			else if (kind == PropKind::Tent || kind == PropKind::Billboard) sound = "hit_canvas";
+			else if (kind != PropKind::Spectator && kind != PropKind::Marshal) sound = "hit_wood";
+		}
+		synth::playEffect(sound, gain);
+		if (settings().damage > 0 && strength > 0.3f) synth::playEffect("crunch", strength);
+		else if (displayCar().speed > 8.0f) synth::playEffect("scrape", gain * 0.7f);
 	}
 
 	void Game::updateForceFeedback(float dt) {
@@ -991,30 +1207,40 @@ namespace rally {
 
 	void Game::drawStage3D(float dt) {
 		const CarVisual& v = displayCar();
-		pe::Mat4 rot = glm::mat4_cast(v.rotation);
-		pe::Vec3 fwd = maths::at(rot, pe::Vec3{ 0, 0, 1 });
-		pe::Vec3 lampPos = v.position + maths::at(rot, carRender_.headlightLocal());
-		pe::Vec3 lampDir = maths::unit(fwd + pe::Vec3{ 0, -0.07f, 0 });
-		float lampScale = 1.0f;
-		if (v.lightsBroken & 1) lampScale -= 0.3f;
-		if (v.lightsBroken & 2) lampScale -= 0.3f;
-		if (v.lightsBroken & 4) lampScale -= 0.25f;
-		world_.beginFrame(cam_, lampPos, lampDir, true, lampScale);
+		const CarLights lights = carRender_.lights(v);
+		world_.setCar(v.position);
+		world_.beginFrame(cam_, &lights);
+		// Before the picture: the shadow maps have targets of their own.
+		world_.drawShadows(v.position, [&] { carRender_.draw(world_, v, 0.0f, false, CarView::Exterior); });
+		beginScene();
 		world_.drawSky(cam_);
 		begin3D(cam_);
+		bool interior = galleryCam_ < 0 && !orbiting_ && ((run_.role == Role::Driver && camMode_ >= 2) || (run_.role == Role::Navigator && navView_ != 1));
+		const auto drawCar = [&] {
+			// The roof would put the whole cabin in shadow.
+			if (interior) world_.setShadowed(false);
+			carRender_.draw(world_, v, dt, world_.env().lampIntensity > 0.0f, interior ? CarView::Interior : CarView::Exterior,
+				!interior || camMode_ == 2 && run_.role == Role::Driver ? -1 : run_.role == Role::Driver ? 0 : 1);
+			if (cockpitCluster() && dashRT_) carRender_.drawCluster(world_, v, dashRT_.color());
+			world_.setShadowed(settings().lightingEffects);
+		};
+		// From inside, the cockpit fills much of the picture: what it hides needn't be drawn.
+		if (interior) drawCar();
 		world_.drawStage(cam_, settings().drawDistance);
 		const Environment& envL = world_.env();
 		float sceneLight = std::clamp(0.3f * (envL.ambient.x + envL.ambient.y + envL.ambient.z) + 0.25f * (envL.sunColor.x + envL.sunColor.y + envL.sunColor.z), 0.12f, 1.0f);
-		tyreMarks_.draw(cam_, sceneLight);
-		bool interior = galleryCam_ < 0 && ((run_.role == Role::Driver && camMode_ >= 2) || (run_.role == Role::Navigator && navView_ != 1));
-		carRender_.draw(world_, v, dt, world_.env().lampIntensity > 0.0f, interior ? CarView::Interior : CarView::Exterior);
-		if (cockpitCluster() && dashRT_) carRender_.drawCluster(world_, v, dashRT_.color());
+		tyreMarks_.draw(cam_, world_.textures()[Tex::TyreMark], sceneLight);
+		if (!interior) drawCar();
 		world_.drawWater();
+		if (arcadeMode_) drawArcade3D();
 		{
 			const Environment& e = world_.env();
 			float light = std::clamp(0.3f * (e.ambient.x + e.ambient.y + e.ambient.z) + 0.25f * (e.sunColor.x + e.sunColor.y + e.sunColor.z), 0.12f, 1.0f);
+			world_.drawAmbient(cam_, light);
+			if (!interior) carRender_.drawGlow(world_, v, cam_);
 			particles_.draw(cam_, world_.particleTexture(), light);
 			particles_.drawWeather(cam_, dt, e.precipitation && !e.snowfall, e.snowfall, v.velocity, std::max(0.35f, light));
 		}
+		endScene();
 	}
 }

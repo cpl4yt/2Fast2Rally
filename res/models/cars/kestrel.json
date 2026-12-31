@@ -1,5 +1,33 @@
 {
-  "length": 4.981, "width": 1.898, "height": 1.435,
-  "wheelRadius": 0.369, "wheelWidth": 0.303, "trackHalf": 0.780, "frontAxleZ": 1.188, "rearAxleZ": -1.526,
-  "belt": 0.960, "roofY": 1.435, "cabFront": 0.910, "cabBack": -1.490, "roofFront": 0.310, "roofBack": -1.290
+  "length": 3.955,
+  "width": 1.673,
+  "height": 1.394,
+  "wheelRadius": 0.31,
+  "wheelWidth": 0.22,
+  "trackHalf": 0.745,
+  "frontAxleZ": 1.23,
+  "rearAxleZ": -1.23,
+  "belt": 0.871,
+  "roofY": 1.36,
+  "cabFront": 0.748,
+  "cabBack": -1.767,
+  "roofFront": 0.22,
+  "roofBack": -1.589,
+  "headlight": [
+    0.45,
+    0.626,
+    1.802
+  ],
+  "taillight": [
+    0.514,
+    0.707,
+    -1.836
+  ],
+  "lamps": [
+    0,
+    0.858,
+    1.59
+  ],
+  "number": true,
+  "source": "rally_hatchback_quartzo"
 }

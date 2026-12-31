@@ -89,6 +89,8 @@ namespace rally {
 		// Returns messages for the HUD ("Front-left wheel came off!").
 		std::vector<std::string> simulate(CarCondition& c, Vehicle& v, const CarSpec& spec, float dt, bool running, bool roughGround);
 		// Effects only (garage, or before the stage starts).
+		// The dents that the state of the body panels amounts to.
+		static CarDents dentsFrom(const CarCondition& c);
 		void applyEffects(const CarCondition& c, Vehicle& v, const CarSpec& spec) const;
 		// Prize for a finished stage.
 		float stageReward(float lengthM, double time, double penalties) const;

@@ -4,6 +4,7 @@
 #include "game/game.h"
 #include "core/app.h"
 #include "core/ui.h"
+#include "core/anim.h"
 #include "core/flat.h"
 #include "core/log.h"
 #include <pe/render/modelFile.h>
@@ -18,7 +19,7 @@ namespace rally {
 		enum GM { GTire, GDoor, GBumper, GDrivetrain, GAxle, GPlate, GPlateSmall, GSpoiler, GBox, GCone, GWheel, GCount };
 		const float kModelSize[GCount] = { 0.66f, 1.1f, 1.6f, 0.7f, 0.9f, 1.0f, 0.35f, 0.9f, 0.6f, 0.5f, 0.6f };
 
-		pe::Model gModels[GCount];
+		TexturedMesh gModels[GCount];
 		float gScale[GCount];
 		pe::Vec3 gOffset[GCount];
 		bool gLoaded = false;
@@ -59,13 +60,21 @@ namespace rally {
 		for (int i = 0; i < GCount; ++i) {
 			std::string path = std::string("res/models/garage/") + kModelFiles[i] + ".glb";
 			gScale[i] = 1.0f; gOffset[i] = {};
-			if (!pe::loadModel(path, gModels[i])) { log::warn("garage: could not load %s", path.c_str()); continue; }
-			pe::Bounds bb = gModels[i].bounds();
+			pe::ModelData data;
+			if (!pe::loadModelData(path, data)) { log::warn("garage: could not load %s", path.c_str()); continue; }
+			pe::Bounds bb = data.bounds();
 			pe::Vec3 sz = bb.max - bb.min;
 			float big = std::max(sz.x, std::max(sz.y, sz.z));
 			gScale[i] = big > 1e-4f ? kModelSize[i] / big : 1.0f;
 			gOffset[i] = { -(bb.min.x + bb.max.x) * 0.5f * gScale[i], -bb.min.y * gScale[i], -(bb.min.z + bb.max.z) * 0.5f * gScale[i] };
-			for (pe::Material& m : gModels[i].materials) { m.shader = &world_.shader(); m.doubleSided = false; }
+			gModels[i].build(bakePalette(data), [i](pe::Color c, pe::Vec3, pe::Vec3 n) {
+				if (i == GBox) return Tex::Cardboard;
+				if (i == GCone) return Tex::Plastic;
+				const bool dark = std::max({ c.r, c.g, c.b }) < 110;
+				if (i == GTire || i == GWheel) return !dark ? Tex::Metal : std::fabs(n.x) < 0.5f ? Tex::Tread : Tex::Plastic;
+				if (i == GDoor || i == GBumper || i == GSpoiler) return dark ? Tex::Plastic : Tex::Paint;
+				return Tex::Metal;
+			}, gScale[i]);
 		}
 		loadTexture(gFloor, "res/textures/garage_floor.png", true);
 		loadTexture(gWall, "res/textures/garage_wall.png", true);
@@ -77,7 +86,7 @@ namespace rally {
 
 	void Game::garageUnload() {
 		if (!gLoaded) return;
-		for (pe::Model& m : gModels) m.destroy();
+		for (TexturedMesh& m : gModels) m.destroy();
 		for (pe::Texture* t : { &gFloor, &gWall, &gWood }) t->destroy();
 		for (pe::Mesh* m : { &gTile, &gBench, &gLeg }) m->destroy();
 		garageRender_.unload();
@@ -153,7 +162,8 @@ namespace rally {
 		cam.position = cam.position - right * 1.4f;
 		cam.target = cam.target - right * 1.4f;
 
-		world_.beginFrame(cam, { 0, 2.6f, 0 }, { 0, -1, 0 }, false, 0.0f);
+		world_.beginFrame(cam);
+		beginScene();
 		begin3D(cam);
 		pe::Material& mat = world_.colorMaterial();
 		const pe::Texture& white = world_.whiteTexture();
@@ -184,7 +194,7 @@ namespace rally {
 			if (!gModels[g]) return;
 			pe::Mat4 m = maths::turnY(yaw) * maths::size({ gScale[g], gScale[g], gScale[g] });
 			pe::Vec3 o = maths::at(maths::turnY(yaw), gOffset[g]);
-			renderer().draw(gModels[g], maths::move(at + o) * m);
+			gModels[g].draw(world_.textures(), maths::move(at + o) * m, mat);
 		};
 		// Clutter: boxes and cones.
 		place(GBox, { -5.6f, 0, -5.8f }, 0.3f);
@@ -202,7 +212,10 @@ namespace rally {
 				pe::Vec3 at;
 				if (g == GPlateSmall || g == GDrivetrain || g == GAxle || g == GBox) at = { -3.6f + (slot % 6) * 0.65f, 0.99f, -6.4f + (slot / 6 % 2) * 0.3f };
 				else at = { 4.2f + (slot % 3) * 0.95f, 0.0f, -4.5f + (slot / 3) * 1.4f };
-				place(g, at, 0.4f * slot);
+				// The chosen one floats up and turns.
+				const float now = (float)pe::Window::time();
+				const bool chosen = (int)i == garageSel_;
+				place(g, at + pe::Vec3{ 0, chosen ? 0.14f + 0.05f * std::sin(now * 2.5f) : 0.0f, 0 }, 0.4f * slot + (chosen ? now * 1.2f : 0.0f));
 				if ((int)i == garageSel_) flat::wireBox(at + pe::Vec3{ 0, 0.3f, 0 }, { 0.9f, 0.6f, 0.9f }, ui::kAccent);
 				++slot;
 			}
@@ -212,7 +225,12 @@ namespace rally {
 		CarVisual vis{};
 		vis.position = { 0, spec->wheelRadius + spec->restLength - spec->mountY - 0.06f, 0 };
 		vis.rotation = pe::Quat(1.0f, 0.0f, 0.0f, 0.0f);
-		for (int i = 0; i < 4; ++i) vis.wheelOffset[i] = spec->restLength - 0.06f;
+		// Work on it rocks the car on its springs.
+		garageJolt_ += dt;
+		const float rock = garageJoltSize_ * anim::ring(garageJolt_, 16.0f, 4.0f);
+		vis.position.y -= 0.03f * rock;
+		vis.rotation = maths::euler(0.008f * rock, 0, 0.014f * rock);
+		for (int i = 0; i < 4; ++i) vis.wheelOffset[i] = spec->restLength - 0.06f - 0.03f * rock;
 		if (cc) {
 			for (int w = 0; w < 4; ++w) {
 				const char* tg[4] = { "wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr" };
@@ -222,18 +240,22 @@ namespace rally {
 			if (cc->health("headlight_r") < 0.3f) vis.lightsBroken |= 2;
 			float body = (cc->health("front_bumper") + cc->health("rear_bumper") + cc->health("bonnet") + cc->health("door_l") + cc->health("door_r")) / 5.0f;
 			vis.damage = 1.0f - body;
+			if (settings().damage > 0) vis.dents = Career::dentsFrom(*cc);
 			vis.dirt = 0.1f;
 		}
 		garageRender_.draw(world_, vis, 0.0f, false, CarView::Exterior);
 		// Jack stands under a car with a wheel off.
+		bool anyJack = false;
 		if (vis.wheelMissing) {
 			for (int w = 0; w < 4; ++w) if (vis.wheelMissing & (1 << w)) {
 				pe::Vec3 at = { (w % 2 == 0) ? spec->trackHalf : -spec->trackHalf, 0.0f, w < 2 ? spec->frontAxleZ : spec->rearAxleZ };
+				anyJack = true;
 				flat::batch().cylinder(at, 0.12f, 0.06f, vis.position.y + spec->mountY, 6, pe::Color{ 180, 40, 30, 255 });
 			}
 		}
-		flat::draw();
+		flat::draw(anyJack ? &world_.textures()[Tex::Metal] : nullptr);
 		flat::drawLines();
+		endScene();
 		if (showMarker) {
 			float pulse = 0.08f + 0.03f * std::sin((float)pe::Window::time() * 6.0f);
 			// Flat on the screen, so the car never hides it.
@@ -263,7 +285,14 @@ namespace rally {
 		int W = pe::ui::screenSize().x, H = pe::ui::screenSize().y;
 		float x = 40 * s, y = 26 * s, w = 640 * s, h = 40 * s, g = 6 * s;
 		Settings& cfg = settings();
-		auto sound = [&](const char* n) { sfx_.play(n, cfg.effectsVolume, 0.04f); };
+		auto sound = [&](const char* n) {
+			sfx_.play(n, cfg.effectsVolume, 0.04f);
+			const std::string what = n;
+			if (what != "coins") { garageJolt_ = 0; garageJoltSize_ = what == "drill" ? 0.35f : what == "clank" ? 0.5f : 1.0f; }
+		};
+		// The money counts up or down to what it is.
+		if (garageMoney_ < 0 || std::fabs(garageMoney_ - career_.money) < 1.0f) garageMoney_ = career_.money;
+		else garageMoney_ = anim::follow(garageMoney_, career_.money, 5.0f, dt);
 
 		// --- New career: pick a first car ---
 		if (career_.cars.empty()) {
@@ -298,7 +327,8 @@ namespace rally {
 		char hb[160];
 		std::snprintf(hb, sizeof hb, "%s   |   %.0f km   |   %d stages", spec.name.c_str(), cc.odometer, cc.stages);
 		ui::text(hb, x, y + 62 * s, 22 * s, ui::kTextDim);
-		ui::text(money(career_.money), W - 40 * s, y, 48 * s, ui::kGood, ui::Right, true);
+		const bool paying = garageMoney_ != career_.money;
+		ui::text(money(garageMoney_), W - 40 * s, y, (paying ? 53 : 48) * s, paying && garageMoney_ > career_.money ? ui::kBad : ui::kGood, ui::Right, true);
 		y += 100 * s;
 
 		const char* tabs[] = { "Parts", "Fluids", "Rally", "Cars" };
@@ -548,7 +578,10 @@ namespace rally {
 		}
 		if (garageMsgTimer_ > 0.0f) {
 			garageMsgTimer_ -= dt;
-			ui::text(garageMsg_, W * 0.62f, 150 * s, 26 * s, garageMsgGood_ ? ui::kGood : ui::kAccent, ui::Center);
+			const float size = 26 * s * (0.5f + 0.5f * anim::outBack((3.5f - garageMsgTimer_) / 0.35f));
+			pe::Color c = garageMsgGood_ ? ui::kGood : ui::kAccent;
+			c = maths::fade(c, garageMsgTimer_ * 2.0f);
+			ui::text(garageMsg_, W * 0.62f, 163 * s - size * 0.5f, size, c, ui::Center);
 		}
 		ui::text("Right-drag to look around, wheel to zoom", W * 0.62f, H - 30 * s, 18 * s, ui::kTextDim, ui::Center);
 		if (ui::button({ x, H - 70 * s, 220 * s, 50 * s }, "Main Menu") || ui::back()) { careerSave(); openScreen(Screen::MainMenu); }
