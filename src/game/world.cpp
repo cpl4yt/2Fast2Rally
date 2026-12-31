@@ -294,7 +294,6 @@ vec4 surface() {
 		// Again, now that the ground's textures are there.
 		loadSurface();
 		grassMat_ = foliageMat_;
-		grassMat_.doubleSided = true;
 		{
 			pe::Image soft = pe::Image::solid(64, 64, pe::Color{});
 			for (int y = 0; y < 64; ++y)
@@ -783,7 +782,9 @@ vec4 surface() {
 					v.color = { (unsigned char)(62 + shade + up), (unsigned char)(84 + shade + up), (unsigned char)(34 + shade / 2), 255 };
 					to.vertices.push_back(v);
 				}
-				for (uint32_t k = 0; k < 3; ++k) to.indices.push_back(first + k);
+				// Both windings, so it is lit from above whichever way it is seen: a
+				// double-sided surface would turn the normal down on its back.
+				for (uint32_t k : { 0u, 1u, 2u, 0u, 2u, 1u }) to.indices.push_back(first + k);
 			}
 		}
 	}
@@ -822,7 +823,7 @@ vec4 surface() {
 			const float half = stage_->halfWidth();
 			uint32_t seed = 9001;
 			for (const RoadSample& s : stage_->samples) {
-				for (int i = 0; i < 6; ++i) {
+				for (int i = 0; i < 9; ++i) {
 					Rng rng(seed += 7);
 					const float off = (i % 2 ? 1.0f : -1.0f) * (half + 0.9f + std::pow(rng.uniform(), 1.6f) * 4.5f);
 					pe::Vec3 p = { s.pos.x + s.right.x * off + rng.range(-0.5f, 0.5f), 0.0f, s.pos.z + s.right.y * off + rng.range(-0.5f, 0.5f) };

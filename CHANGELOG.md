@@ -26,6 +26,7 @@
 
 - **Much faster**, above all on integrated graphics: distant trees and rocks are drawn together in large pieces with simpler shapes, and hidden ground, hills and sky are skipped.
 - **Graphics settings**: Low / Medium / High / Ultra presets, or set render scale, anti-aliasing (FXAA or MSAA), draw distance, trees, spectators, particles, birds and leaves, window size and FPS limit one by one.
+- **Sharper road, bark and stone, soft ground shading and verge grass**: trunks and rocks have their own textures; with *Lighting effects* on the road stays sharp into the distance, things darken the ground they stand on and grass grows along the verges. Needs the matching engine change.
 - **Car reflections, sun shadows and road depth**: paint and glass mirror the sky, trees and cars cast shadows, gravel and tarmac have relief and shine when wet. Part of *Lighting effects*.
 - **HDR and bloom**: highlights roll off instead of clipping, and bright things such as snow and car lamps glow a little. *Lighting effects* in the Graphics settings; on in the High and Ultra presets (it costs frame rate on integrated graphics). Needs the matching engine change.
 - **Car damage you can see**: bodywork crumples where it is hit, paint scrapes, headlights go out one at a time, the windscreen cracks, wheels bend, and debris and engine smoke fly. *Damage* in the Gameplay settings: off, looks only, or looks and handling.
