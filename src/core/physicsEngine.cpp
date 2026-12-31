@@ -137,13 +137,13 @@ namespace rally {
 		if (b.invMass == 0.0f || b.lockRotation || b.landlocked) {
 			// No angular response: return the zero matrix so every angular
 			// term in the solver drops out cleanly.
-			pe::Mat4 z{};
+			pe::Mat4 z(0.0f);
 			return z;
 		}
 		pe::Mat4 r = glm::mat4_cast(b.orientation);
 		pe::Mat4 rt = glm::transpose(r);
 		// I_world^-1 = R * I_local^-1 * R^T
-		return rt * (b.invInertiaLocal * r);
+		return r * (b.invInertiaLocal * rt);
 	}
 
 	int PhysicsEngine::addBody(const Body& body) {
@@ -185,7 +185,7 @@ namespace rally {
 		Body& b = bodies[id];
 		if (mass <= 0.0f) {
 			b.invMass = 0.0f;
-			b.invInertiaLocal = pe::Mat4{};
+			b.invInertiaLocal = pe::Mat4(0.0f);
 			return;
 		}
 		b.invMass = 1.0f / mass;
@@ -212,7 +212,7 @@ namespace rally {
 		b.landlocked = landlocked;
 		if (landlocked) {
 			b.invMass = 0.0f;
-			b.invInertiaLocal = pe::Mat4{};
+			b.invInertiaLocal = pe::Mat4(0.0f);
 			b.linearVelocity = { 0, 0, 0 };
 			b.angularVelocity = { 0, 0, 0 };
 			b.useGravity = false;
@@ -231,7 +231,7 @@ namespace rally {
 	}
 
 	pe::Mat4 PhysicsEngine::inverseInertiaWorld(int id) const {
-		if (!validId(id)) return pe::Mat4{};
+		if (!validId(id)) return pe::Mat4(0.0f);
 		return worldInverseInertia(bodies[id]);
 	}
 
@@ -481,7 +481,7 @@ namespace rally {
 				col.linearVelocity = { 0, 0, 0 };
 				col.angularVelocity = { 0, 0, 0 };
 				col.invMass = 0.0f;
-				col.invInertiaWorld = pe::Mat4{};
+				col.invInertiaWorld = pe::Mat4(0.0f);
 				col.friction = sb.friction;
 				col.restitution = sb.restitution;
 				col.bodyId = -1;
@@ -498,7 +498,7 @@ namespace rally {
 				col.orientation = pe::Quat(1.0f, 0.0f, 0.0f, 0.0f);
 				col.halfExtents = { 0, 0, 0 };
 				col.invMass = 0.0f;
-				col.invInertiaWorld = pe::Mat4{};
+				col.invInertiaWorld = pe::Mat4(0.0f);
 				col.friction = 1.0f;
 				col.restitution = 0.0f;
 				col.bodyId = -1;
