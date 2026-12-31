@@ -294,6 +294,16 @@ const textures = {
 			return grey((0.2 + 0.86 * b[i]) * mix(1.16, 0.6, step(0.2, 0.8, clump)) + 0.05 * hash(i, 15, 17));
 		}];
 	},
+	// Bark: dark furrows. The models stretch it along a pine's trunk and round a birch's.
+	bark: () => [512, (x, y, i) => {
+		const furrow = step(0.54, 0.68, fbm(x + 0.05 * fbm(x, y, 8, 8, 2, 500), y, 11, 7, 3, 505));
+		return grey(0.86 - 0.5 * furrow + 0.28 * (fbm(x, y, 48, 32, 2, 507) - 0.5) + 0.07 * hash(i, 19, 21));
+	}],
+	// Stone: broad patches, thin cracks, grain.
+	stone: () => [512, (x, y, i) => {
+		const crack = step(0.05, 0.0, Math.abs(fbm(x, y, 5, 5, 4, 601) - 0.5));
+		return grey(0.78 + 0.55 * (fbm(x, y, 7, 7, 5, 600) - 0.5) - 0.35 * crack + 0.16 * (hash(i, 23, 27) - 0.5));
+	}],
 	// Rolled asphalt: stone chips in tar, polished where the wheels run.
 	tarmac: () => [512, (x, y, i) => {
 		const lane = Math.min(Math.abs(mod(x, 1) - 0.2), Math.abs(mod(x, 1) - 0.8)), worn = step(0.2, 0.04, lane);

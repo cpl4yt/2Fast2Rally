@@ -91,7 +91,7 @@ namespace rally {
 		pe::Shader shader_;
 		bool shaderEffects_ = false;   // what shader_ was built with
 		bool loadSurface();
-		pe::Texture white_{}, grass_{}, gravel_{}, dirt_{}, snow_{}, tarmac_{}, snowRoad_{}, mud_{}, particle_{};
+		pe::Texture white_{}, grass_{}, gravel_{}, dirt_{}, snow_{}, tarmac_{}, snowRoad_{}, mud_{}, particle_{}, bark_{}, stone_{}, blob_{};
 		SurfaceTextures surfaces_;
 		pe::Texture beams_;                // the light patterns, one in each quarter
 		// These point at the textures and the shader above.
@@ -101,11 +101,13 @@ namespace rally {
 		struct Scenery { pe::Mesh near, far; pe::MeshData farData; };   // far: hardly any triangles
 		std::vector<Scenery> scenery_[2];     // trees and rocks, bare and snowy: kSceneryVariants of each kind
 		const Scenery& sceneryOf(const Prop& p) const;
-		pe::Material foliageMat_{};
+		pe::Material foliageMat_{}, grassMat_{}, shadeMat_{};
+		pe::Mesh carShade_{};
 		// A square of the stage and the props in it.
 		struct PropCell {
 			pe::Vec2 min{ 0.0f }, max{ 0.0f };
 			std::vector<const Prop*> scenery, others;
+			pe::Mesh grass, shade;   // tufts on the verges; soft dark where things meet the ground
 			pe::Mesh far;                     // all of `scenery` at once, simplified
 		};
 		std::vector<PropCell> cells_;

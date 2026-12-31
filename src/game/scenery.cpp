@@ -65,6 +65,10 @@ namespace rally {
 				const auto by = [k](unsigned char a, unsigned char b) { return (unsigned char)std::clamp(a * (b / 128.0f) * k, 0.0f, 255.0f); };
 				v.color = leaves ? pe::Color{ by(c.r, l.leaves.r), by(c.g, l.leaves.g), by(c.b, l.leaves.b), 255 } : pe::Color{ c.r, c.g, c.b, 255 };
 				if (name == "Snow") v.uv = { 0.0f, 0.0f };   // smooth: foliage.png is white in its corner
+				// The shader takes these from bark.png and stone.png: a whole number of
+				// repeats along u changes nothing else.
+				else if (name == "Wood" || name == "White" || name == "LightWood") v.uv.x += 2048.0f;
+				else if (name == "Rock") v.uv.x += 4096.0f;
 				out.vertices.push_back(v);
 			}
 			for (uint32_t i : part.mesh.indices) out.indices.push_back(first + i);

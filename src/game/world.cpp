@@ -70,7 +70,8 @@ vec3 lampLight(vec3 n) {
     return sum;
 }
 vec4 surface() {
-    vec4 tex = texture(albedo, vUv) * vColor;
+    // Trunks and stone have textures of their own, marked far along u (scenery.cpp).
+    vec4 tex = (vUv.x > 3000.0 ? texture(extra1, vUv) : vUv.x > 1500.0 ? texture(extra0, vUv) : texture(albedo, vUv)) * vColor;
     vec4 base = tex * tint;
     if (base.a < alphaCut) discard;
     vec3 n = normalize(vNormal);
@@ -286,6 +287,27 @@ vec4 surface() {
 
 		// Trees and rocks, near and far. All of them are one material.
 		foliageMat_ = makeMat(shader_, surfaces_[Tex::Foliage]);
+		bark_ = loadTex("res/textures/bark.png");
+		stone_ = loadTex("res/textures/stone.png");
+		foliageMat_.extra[0] = &bark_;
+		foliageMat_.extra[1] = &stone_;
+		// Again, now that the ground's textures are there.
+		loadSurface();
+		grassMat_ = foliageMat_;
+		grassMat_.doubleSided = true;
+		{
+			pe::Image soft = pe::Image::solid(64, 64, pe::Color{});
+			for (int y = 0; y < 64; ++y)
+				for (int x = 0; x < 64; ++x) {
+					const float dx = (x + 0.5f) / 32.0f - 1.0f, dy = (y + 0.5f) / 32.0f - 1.0f;
+					const float k = std::max(0.0f, 1.0f - std::sqrt(dx * dx + dy * dy));
+					soft.pixels[(size_t)(y * 64 + x) * 4 + 3] = (std::uint8_t)(255 * k * k * (3 - 2 * k));
+				}
+			blob_.create(soft, pe::Filter::Linear, false);
+		}
+		shadeMat_ = makeMat(shader_, blob_);
+		shadeMat_.depthWrite = false;
+		shadeMat_.doubleSided = true;
 		for (int k = 0; isScenery((PropKind)k); ++k) {
 			const PropKind kind = (PropKind)k;
 			propModels_.emplace_back();   // keeps its place: these are drawn from scenery_
@@ -511,6 +533,8 @@ vec4 surface() {
 	bool World::loadSurface() {
 		shaderEffects_ = settings().lightingEffects;
 		const std::string surface = std::string(shaderEffects_ ? "#define EFFECTS\n" : "") + kSurface;
+		// Sharp road into the distance, with the effects on.
+		for (pe::Texture* t : { &grass_, &gravel_, &dirt_, &mud_, &snow_, &snowRoad_, &tarmac_ }) t->setAnisotropy(shaderEffects_ ? 8 : 1);
 		if (pe::Renderer3D::loadShader(shader_, surface.c_str())) return true;
 		log::error("world: shader failed");
 		return false;
@@ -615,6 +639,10 @@ vec4 surface() {
 		setFogDensity(env_.fogDensity);
 	}
 
+	namespace {
+		void addShade(pe::MeshData& to, const Stage& stage, pe::Vec3 at, float radius, float strength);
+	}
+
 	void World::drawStage(const pe::Camera& cam, float drawDistance) {
 		if (!stage_ || !stage_->meshesBuilt) return;
 		pe::Vec3 fwd = maths::unit(cam.target - cam.position);
@@ -676,6 +704,26 @@ vec4 surface() {
 		}
 		setEmissive(0.0f);
 
+		// Soft dark under things, and grass at the roadside, near enough to see.
+		if (settings().lightingEffects) {
+			const pe::Vec2 eye(cam.position.x, cam.position.z);
+			for (const PropCell& c : cells_) {
+				const float away = glm::distance(eye, glm::clamp(eye, c.min, c.max));
+				if (away > 70.0f) continue;
+				if (c.shade) renderer().draw(c.shade, I, shadeMat_);
+				if (c.grass && away < 40.0f) renderer().draw(c.grass, I, grassMat_);
+			}
+			// Under the car, fading as it leaves the ground.
+			const float clear = carPos_.y - stage_->visualHeightAt(carPos_.x, carPos_.z);
+			const float strength = 0.6f * std::clamp(1.0f - (clear - 0.6f) / 1.5f, 0.0f, 1.0f);
+			if (strength > 0.01f) {
+				pe::MeshData under;
+				addShade(under, *stage_, carPos_, 2.3f, strength);
+				carShade_.upload(under);
+				renderer().draw(carShade_, I, shadeMat_);
+			}
+		}
+
 		drawProps(cam, drawDistance);
 
 		// Last, so what is in front of them costs nothing twice.
@@ -695,12 +743,72 @@ vec4 surface() {
 		return scenery_[stage_->def.environment == "snow"][(int)p.kind * kSceneryVariants + sceneryVariant(p)];
 	}
 
+	namespace {
+		// A soft round patch laid on the ground, following it.
+		void addShade(pe::MeshData& to, const Stage& stage, pe::Vec3 at, float radius, float strength) {
+			const uint32_t first = (uint32_t)to.vertices.size();
+			for (int j = 0; j < 3; ++j)
+				for (int i = 0; i < 3; ++i) {
+					pe::Vertex v{};
+					v.position = { at.x + (i - 1) * radius, 0.0f, at.z + (j - 1) * radius };
+					v.position.y = stage.visualHeightAt(v.position.x, v.position.z) + 0.04f;
+					v.normal = { 0.0f, 1.0f, 0.0f };
+					v.uv = { i * 0.5f, j * 0.5f };
+					v.color = { 0, 0, 0, (unsigned char)(255 * strength) };
+					to.vertices.push_back(v);
+				}
+			for (int j = 0; j < 2; ++j)
+				for (int i = 0; i < 2; ++i) {
+					const uint32_t a = first + j * 3 + i;
+					for (uint32_t k : { a, a + 3, a + 1, a + 1, a + 3, a + 4 }) to.indices.push_back(k);
+				}
+		}
+
+		// A few blades, each one triangle. The same every time for the same seed.
+		void addTuft(pe::MeshData& to, pe::Vec3 at, uint32_t seed) {
+			Rng rng(seed);
+			for (int b = 0; b < 6; ++b) {
+				const float turn = rng.range(0.0f, 2 * maths::kPi), tall = rng.range(0.16f, 0.42f), wide = rng.range(0.018f, 0.032f);
+				const pe::Vec3 out(std::cos(turn), 0.0f, std::sin(turn)), side(-out.z, 0.0f, out.x);
+				const pe::Vec3 foot = at + out * rng.range(0.0f, 0.16f);
+				const int shade = (int)rng.range(0.0f, 34.0f);
+				const uint32_t first = (uint32_t)to.vertices.size();
+				const pe::Vec3 p[3] = { foot - side * wide, foot + side * wide, foot + out * tall * 0.45f + pe::Vec3(0.0f, tall, 0.0f) };
+				for (int k = 0; k < 3; ++k) {
+					pe::Vertex v{};
+					v.position = p[k];
+					v.normal = { 0.0f, 1.0f, 0.0f };   // lit like the ground it grows from
+					v.uv = { 0.0f, 0.0f };             // the plain corner of foliage.png
+					const int up = k == 2 ? 46 : 0;
+					v.color = { (unsigned char)(62 + shade + up), (unsigned char)(84 + shade + up), (unsigned char)(34 + shade / 2), 255 };
+					to.vertices.push_back(v);
+				}
+				for (uint32_t k = 0; k < 3; ++k) to.indices.push_back(first + k);
+			}
+		}
+	}
+
 	// Sorts the stage's props into squares, with the far trees of each in one mesh.
 	void World::buildCells() {
 		constexpr float kCell = 48.0f;
 		std::map<std::pair<int, int>, PropCell> grid;
-		std::map<std::pair<int, int>, pe::MeshData> meshes;
+		std::map<std::pair<int, int>, pe::MeshData> meshes, grass, shade;
+		const auto cellOf = [&](pe::Vec3 p) {
+			const std::pair<int, int> at = { (int)std::floor(p.x / kCell), (int)std::floor(p.z / kCell) };
+			PropCell& c = grid[at];
+			c.min = pe::Vec2((float)at.first, (float)at.second) * kCell;
+			c.max = c.min + pe::Vec2(kCell);
+			return at;
+		};
 		for (const Prop& p : stage_->props) {
+			// Darker where it stands on the ground.
+			float round = 0.0f;
+			if (isTree(p.kind)) round = 1.5f;
+			else if (p.kind == PropKind::Bush) round = 0.9f;
+			else if (isScenery(p.kind)) round = 1.1f;
+			else if (p.kind == PropKind::Post) round = 0.3f;
+			else if (p.kind == PropKind::Spectator || p.kind == PropKind::Marshal) round = 0.45f;
+			if (round > 0.0f) addShade(shade[cellOf(p.pos)], *stage_, p.pos, round * p.scale, 0.55f);
 			const std::pair<int, int> at = { (int)std::floor(p.pos.x / kCell), (int)std::floor(p.pos.z / kCell) };
 			PropCell& c = grid[at];
 			c.min = pe::Vec2((float)at.first, (float)at.second) * kCell;
@@ -709,8 +817,27 @@ vec4 surface() {
 			c.scenery.push_back(&p);
 			appendMesh(meshes[at], sceneryOf(p).farData, maths::move(p.pos) * maths::turnY(p.yaw) * maths::size(pe::Vec3(p.scale)), p.tint);
 		}
+		// Grass along the verges, where there is earth for it.
+		if (stage_->def.environment != "snow") {
+			const float half = stage_->halfWidth();
+			uint32_t seed = 9001;
+			for (const RoadSample& s : stage_->samples) {
+				for (int i = 0; i < 6; ++i) {
+					Rng rng(seed += 7);
+					const float off = (i % 2 ? 1.0f : -1.0f) * (half + 0.9f + std::pow(rng.uniform(), 1.6f) * 4.5f);
+					pe::Vec3 p = { s.pos.x + s.right.x * off + rng.range(-0.5f, 0.5f), 0.0f, s.pos.z + s.right.y * off + rng.range(-0.5f, 0.5f) };
+					// Not on a bridge, a road that doubles back, or rock.
+					const Surface under = stage_->surfaceAt(p.x, p.z);
+					if (s.bridge || (under != Surface::Grass && under != Surface::Dirt)) continue;
+					p.y = stage_->visualHeightAt(p.x, p.z) - 0.02f;
+					addTuft(grass[cellOf(p)], p, seed);
+				}
+			}
+		}
 		for (auto& [at, c] : grid) {
 			if (const auto mesh = meshes.find(at); mesh != meshes.end()) c.far.upload(mesh->second);
+			if (const auto mesh = grass.find(at); mesh != grass.end()) c.grass.upload(mesh->second);
+			if (const auto mesh = shade.find(at); mesh != shade.end()) c.shade.upload(mesh->second);
 			cells_.push_back(std::move(c));
 		}
 	}
