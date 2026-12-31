@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased - engine sound
+
+- **New synthesised engine** (used for cars without a recorded engine pack): exhaust pulses through a pipe and body resonance, a different character for the four-, five-, six- and eight-cylinder cars, overrun crackle, rev-limiter stutter, gearbox whine and a fuller turbo whistle.
+
 ## Unreleased - engine 1.0
 
 - Moved from raylib to The Prarie Engine 1.0. Looks, handling, saves and settings carry over, and co-op works with the previous version.

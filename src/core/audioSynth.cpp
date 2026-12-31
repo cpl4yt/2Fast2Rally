@@ -1,5 +1,6 @@
 #include "core/audioSynth.h"
 #include "core/audio.h"
+#include "core/engineSynth.h"
 #include "core/log.h"
 #include <array>
 #include <atomic>
@@ -155,10 +156,9 @@ namespace rally::synth {
 		}
 
 		CarAudioParams cur;          // smoothed copy used per-sample
-		float enginePhase = 0, subPhase = 0, turboPhase = 0;
-		float cycleAmp = 1.0f;
-		Svf engineFilter, intakeFilter, gravelFilter, skidFilter, snowFilter, windFilter, rainFilter, impactFilter, popFilter, interiorFilter, clunkFilter, blowFilter;
-		float backfireEnv = 0; int backfireLeft = 0; float backfireGap = 0;
+		EngineSynth engine;
+		Svf gravelFilter, skidFilter, snowFilter, windFilter, rainFilter, impactFilter, interiorFilter, clunkFilter, blowFilter;
+		int backfireLeft = 0; float backfireGap = 0;
 		float impactEnv = 0;
 		float clunkEnv = 0;
 		float blowEnv = 0;
@@ -312,11 +312,7 @@ namespace rally::synth {
 			}
 
 			const float dt = 1.0f / kRate;
-			float firingHz = cur.rpm / 60.0f * (cur.cylinders * 0.5f);
-			float rpmNorm = std::clamp((cur.rpm - cur.idleRpm) / std::max(1.0f, cur.redline - cur.idleRpm), 0.0f, 1.0f);
-			float load = cur.throttle;
-			float engineGain = cur.engineOn ? (0.32f + 0.38f * load + 0.15f * rpmNorm) * cur.engineVolume : 0.0f;
-			float filterCut = 350.0f + 2600.0f * (0.25f + 0.75f * load) * (0.4f + rpmNorm);
+			const float load = cur.throttle;
 			float speed = cur.speed;
 			float speedNorm = std::clamp(speed / 50.0f, 0.0f, 1.0f);
 
@@ -361,6 +357,7 @@ namespace rally::synth {
 
 			for (unsigned i = 0; i < frames; ++i) {
 				float sample = 0.0f;
+				const EngineSynth::Input in{ cur.rpm, cur.idleRpm, cur.redline, cur.cylinders, cur.throttle, cur.boost, speed };
 				if (onSet) {
 					float eOn = playPair(*onSet, pOn, posOn);
 					float e;
@@ -369,52 +366,23 @@ namespace rally::synth {
 					sample += e * engineFade * cur.engineVolume * 0.9f;
 				}
 				else {
-					// --- Engine: per-cylinder combustion pulses ---
-					enginePhase += firingHz * dt;
-					if (enginePhase >= 1.0f) {
-						enginePhase -= 1.0f;
-						// Small cycle-to-cycle variation keeps it from sounding like a buzzer.
-						cycleAmp = 0.82f + 0.18f * (whiteNoise() * 0.5f + 0.5f);
-					}
-					subPhase += firingHz * 0.5f * dt;
-					if (subPhase >= 1.0f) subPhase -= 1.0f;
-					float pulse = std::exp(-enginePhase * (5.0f + 6.0f * (1.0f - load))) * cycleAmp;
-					float harmonics = 0.55f * std::sin(kTau * enginePhase) + 0.25f * std::sin(kTau * 2.0f * enginePhase + 0.7f)
-						+ 0.35f * std::sin(kTau * subPhase);
-					float raw = pulse * 0.9f + harmonics * 0.5f + whiteNoise() * 0.08f * (0.3f + load);
-					engineFilter.run(raw, filterCut, 0.7f);
-					float engine = engineFilter.lp;
-
-					// Intake/exhaust roar: noise band that tracks rpm.
-					intakeFilter.run(whiteNoise(), 300.0f + firingHz * 3.0f, 0.5f);
-					engine += intakeFilter.bp * 0.25f * load * (0.3f + rpmNorm);
-					sample += engine * engineGain;
+					sample += (engine.sample(in) + engine.gearWhine(in)) * engineFade * cur.engineVolume;
 				}
 
 				// Turbo whistle.
 				if (loops[LTurbo]) sample += tap(*loops[LTurbo], loopPos[LTurbo], loopPitch[LTurbo]) * loopGain[LTurbo];
-				else if (cur.engineOn) {
-					turboPhase += (1800.0f + 3200.0f * cur.boost) * dt;
-					if (turboPhase >= 1.0f) turboPhase -= 1.0f;
-					sample += std::sin(kTau * turboPhase) * 0.025f * cur.boost * cur.boost * engineGain;
-				}
+				else sample += engine.turbo(cur.boost) * engineFade * cur.engineVolume;
 
 				// --- Backfire pops (anti-lag/overrun crackle) ---
-				if (backfireLeft > 0 && backfireEnv < 0.05f) {
+				if (backfireLeft > 0) {
 					backfireGap -= dt;
 					if (backfireGap <= 0.0f) {
 						--backfireLeft;
 						backfireGap = 0.04f + 0.08f * (whiteNoise() * 0.5f + 0.5f);
 						if (bfShots) startShot(*bfShots, 0.8f * cur.engineVolume);
-						else backfireEnv = 1.0f;
+						else engine.pop(1.0f);
 					}
 				}
-				if (backfireEnv > 0.001f) {
-					popFilter.run(whiteNoise(), 900.0f, 0.4f);
-					sample += popFilter.lp * backfireEnv * 1.6f * cur.engineVolume;
-					backfireEnv *= 0.9985f;
-				}
-
 				// --- Blow-off valve ---
 				if (blowEnv > 0.001f) {
 					blowFilter.run(whiteNoise(), 2500.0f + 2000.0f * blowEnv, 0.3f);

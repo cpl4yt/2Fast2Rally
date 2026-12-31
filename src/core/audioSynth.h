@@ -5,7 +5,7 @@ namespace rally::synth {
 	// Car audio, mixed on the audio thread from a handful of parameters the
 	// game updates every frame. Every layer can come from recordings (see
 	// ASSETS.md); anything without a recording is synthesised instead:
-	// engine (pulse train + harmonics through a load-dependent filter),
+	// engine (firing pulses through an exhaust model, see engineSynth.h),
 	// turbo whistle/blow-off, backfire pops, gear-shift clunk, gravel spray,
 	// tarmac squeal, snow crunch, wind, rain and impacts.
 	struct CarAudioParams {
