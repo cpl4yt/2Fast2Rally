@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(2Fast2Rally VERSION 1.3.0 LANGUAGES C CXX)
+project(2Fast2Rally VERSION 1.4.0 LANGUAGES C CXX)
 
 # The game on The Prarie Engine, which lives in the sibling folder and is pulled
 # in as a subdirectory; PRARIE_ENGINE_DIR overrides where to find it. See its

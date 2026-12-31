@@ -6,7 +6,7 @@ has the pace notes and the stage map; the driver only sees what the navigator
 calls. Built in C++ on The Prarie Engine 1.0 (SDL3, OpenGL), with pieces from Prairie
 (rigid-body physics, ENet networking, build setup).
 
-**Version 1.0.0** - 25 stages in 5 rally events, 3 cars (AWD / RWD / FWD), gravel / tarmac / snow / mixed, clear / overcast / rain, day / dusk / night, single stages or a full rally, steering-wheel force feedback and gamepad rumble.
+**Version 1.4.0** - 25 stages in 5 rally events, 3 cars (AWD / RWD / FWD), gravel / tarmac / snow / mixed, clear / overcast / rain, day / dusk / night, single stages or a full rally, steering-wheel force feedback and gamepad rumble.
 
 ---
 
