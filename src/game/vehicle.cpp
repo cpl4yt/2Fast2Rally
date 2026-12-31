@@ -13,10 +13,8 @@ namespace rally {
 		constexpr float kPeakSlipRatio = 0.10f;  // where the tyre pulls hardest (scaled by surface)
 		constexpr float kSpinGrip = 0.93f;       // of peak, once fully spinning up
 		constexpr float kSlipRefSpeed = 3.0f;    // m/s, keeps the slip ratio sane near a standstill
-		// Limited-slip differentials: preload + a share of the torque going through,
-		// taken up at kDiffStiffness per rad/s of speed difference.
-		constexpr float kDiffPreload = 70.0f;    // Nm
-		constexpr float kDiffRamp = 0.35f;
+		// The differentials' lock (CarSpec::Diff) is taken up at this much per
+		// rad/s of speed difference across them.
 		constexpr float kDiffStiffness = 70.0f;  // Nm per rad/s
 
 		// Rise to the peak at x = 1, then fall away to `slide`.
@@ -116,7 +114,9 @@ namespace rally {
 		engineOmega_ = spec_.idleRpm * (2.0f * maths::kPi / 60.0f);
 		engineRunning_ = true;
 		clutchEngage_ = transmission == 2 ? 1.0f : 0.0f;
-		clutchTorque_ = 0.0f;
+		clutchTorque_ = shaftTorque_ = shaftTwist_ = blipOmega_ = 0.0f;
+		engagedRatio_ = gearRatioSigned();
+		inputOmega_ = engagedRatio_ * speed / spec_.wheelRadius;
 		shiftTimer_ = 0.0f;
 		boost_ = 0.0f;
 		steer_ = 0.0f;
@@ -185,7 +185,7 @@ namespace rally {
 					// with a blip (downshift) or let the revs fall (upshift).
 					float Gw = want > 0 ? spec_.gears[want - 1] * spec_.finalDrive : -spec_.reverseRatio * spec_.finalDrive;
 					float targetOmega = drivenSpin() * Gw;
-					float diff = std::fabs(engineOmega_ - targetOmega);
+					float diff = std::fabs(inputOmega_ - targetOmega);
 					bool matched = targetOmega > 20.0f && diff < targetOmega * 0.08f + 12.0f;
 					if (matched) gear_ = want;
 					else {
@@ -236,7 +236,7 @@ namespace rally {
 		if (!engineEnabled && gear_ < 1 && transmission == 0) gear_ = 1;
 		// Automatic/sequential downshifts blip the throttle to match revs.
 		if (transmission != 2 && gear_ > 0 && gear_ < before)
-			engineOmega_ = std::max(engineOmega_, std::fabs(drivenSpin() * gearRatioSigned()));
+			blipOmega_ = std::min(std::fabs(drivenSpin() * gearRatioSigned()), spec_.redline / kRadToRpm);
 		if (gear_ != before) {
 			// Automatic/sequential: the auto-clutch is open for shiftTime.
 			shiftTimer_ = transmission == 2 ? 0.0f : spec_.shiftTime;
@@ -332,25 +332,56 @@ namespace rally {
 				// A badly hurt engine stumbles.
 				if (engineDamage > 0.6f && rand01() < (engineDamage - 0.6f) * 0.06f) Te *= 0.2f;
 				Te *= mech.powerMul;
-				// Misfires: a worn ignition stumbles now and then.
+				// Misfires: a worn ignition stumbles now and then, one cylinder
+				// or (starved of fuel) the whole engine.
 				misfireTimer_ -= dt;
-				if (mech.misfire > 0.0f && misfireTimer_ <= 0.0f) {
+				if (misfireTimer_ <= 0.0f) {
 					misfireTimer_ = 0.05f;
-					if (rand01() < mech.misfire) { Te *= 0.1f; pendingBackfires += rand01() < 0.3f ? 1 : 0; }
+					missing_ = 0;
+					for (int i = 0; i < mech.cylinders; ++i)
+						if (mech.cylMisfire[i] > 0.0f && rand01() < mech.cylMisfire[i]) {
+							missing_ |= (uint8_t)(1 << i);
+							if (rand01() < 0.08f) ++pendingBackfires;
+						}
+					if (mech.misfire > 0.0f && rand01() < mech.misfire) { missing_ = 0xff; pendingBackfires += rand01() < 0.3f ? 1 : 0; }
 				}
+				if (mech.cylinders > 0) {
+					float work = 0.0f;
+					for (int i = 0; i < mech.cylinders; ++i) if (!(missing_ & (1 << i))) work += mech.cylPower[i];
+					Te *= work / mech.cylinders;
+				}
+				else if (missing_) Te *= 0.1f;
 			}
 			// Idle governor.
-			if (rpm_ < spec_.idleRpm * 1.02f && driveThrottle < 0.3f)
+			if (rpm_ < spec_.idleRpm * 1.02f && driveThrottle < 0.3f && missing_ != 0xff)
 				Te += maxT * 0.35f * std::clamp((spec_.idleRpm - rpm_) / 250.0f + 0.1f, 0.0f, 1.0f);
 		}
 		float Tf = engineOmega_ > 0.0f ? spec_.engineBraking * maxT * (rpm_ / spec_.redline) + 0.03f * maxT : 0.0f;
 		float Tnet = Te - Tf;
+		if (shifting && transmission != 2 && engineRunning_ && blipOmega_ > engineOmega_)
+			Tnet = std::max(Tnet, std::min(maxT, spec_.engineInertia * (blipOmega_ - engineOmega_) / dt));
+		if (!shifting) blipOmega_ = 0.0f;
+
+		// Going into a gear drags the input shaft to the wheels' speed, and the
+		// wheels feel the difference.
+		if (G != engagedRatio_) {
+			shaftTwist_ = shaftTorque_ = 0.0f;
+			if (G != 0.0f && !mech.noDrive) {
+				const float Ig = spec_.gearboxInertia;
+				const float kick = Ig * (inputOmega_ - drivenSpin() * G) * G / (Ig * G * G + kWheelInertia * (spec_.drivetrain == Drivetrain::AWD ? 4.0f : 2.0f));
+				for (Wheel& w : wheels_)
+					if (spec_.drivetrain == Drivetrain::AWD || (spec_.drivetrain == Drivetrain::RWD ? !w.front : w.front)) w.spinRate += kick;
+				inputOmega_ = (drivenSpin()) * G;
+			}
+			engagedRatio_ = G;
+		}
 
 		// The clutch, gearbox, differentials and wheels are solved together.
 		float Tcap = maxT * spec_.clutchTorqueScale * clutchEngage_ * mech.clutchMul;
 		if (mech.noDrive) Tcap = 0.0f;
 		computeWheelForces(dt, in, ground, Tnet, Tcap, G, brakePedal);
-		engineOmega_ = std::clamp(engineOmega_, 0.0f, spec_.redline * 1.05f / kRadToRpm);
+		// The limiter only cuts fuel: a bad downshift can still drive it far past the redline.
+		engineOmega_ = std::clamp(engineOmega_, 0.0f, spec_.redline * 1.5f / kRadToRpm);
 		rpm_ = engineOmega_ * kRadToRpm;
 
 		// Stalling (only possible with the driver working the clutch).
@@ -569,49 +600,55 @@ namespace rally {
 				if (absEnabled && !hb && std::fabs(c.vLong) > 2.0f && kappa * signf(c.vLong) < -c.peak * 1.2f) brake[i] = 0.0f;
 			}
 
+			// The driveshafts wind up between the gearbox and the differentials.
+			float driven = 0.0f, shares = 0.0f;
+			for (int i = 0; i < 4; ++i) { driven += patch[i].share * wheels_[i].spinRate; shares += patch[i].share; }
+			const bool connected = G != 0.0f && shares > 0.0f && !mech.noDrive;
+			if (connected) {
+				const float rate = inputOmega_ / G - driven;
+				shaftTwist_ += rate * h;
+				shaftTorque_ = spec_.shaftStiffness * shaftTwist_ + spec_.shaftDamping * rate;
+			}
+			else shaftTwist_ = shaftTorque_ = 0.0f;
+
 			// Limited-slip differentials across each driven axle, and the centre.
-			const float input = std::fabs(clutchTorque_ * G) * eff;
-			auto lsd = [&](float speedDiff, float through) {
-				const float cap = kDiffPreload + kDiffRamp * through;
+			const float input = std::fabs(shaftTorque_) * eff;
+			auto lsd = [&](const Diff& d, float speedDiff, float through) {
+				const float cap = d.preload + d.ramp * through;
 				return std::clamp(speedDiff * kDiffStiffness, -cap, cap);
 			};
 			for (int l = 0; l < 4; l += 2) {
 				const float share = patch[l].share + patch[l + 1].share;
 				if (share <= 0.0f) continue;
-				const float T = lsd(wheels_[l].spinRate - wheels_[l + 1].spinRate, input * share);
+				const float T = lsd(l == 0 ? spec_.diffFront : spec_.diffRear, wheels_[l].spinRate - wheels_[l + 1].spinRate, input * share);
 				torque[l] -= T;
 				torque[l + 1] += T;
 			}
 			if (awd && patch[2].share > 0.0f) {
-				const float T = lsd((wheels_[0].spinRate + wheels_[1].spinRate - wheels_[2].spinRate - wheels_[3].spinRate) * 0.5f, input) * 0.5f;
+				const float T = lsd(spec_.diffCentre, (wheels_[0].spinRate + wheels_[1].spinRate - wheels_[2].spinRate - wheels_[3].spinRate) * 0.5f, input) * 0.5f;
 				torque[0] -= T; torque[1] -= T;
 				torque[2] += T; torque[3] += T;
 			}
 
-			// Clutch: the torque that would bring engine and gearbox to the same
+			// Clutch: the torque that would bring engine and input shaft to the same
 			// speed by the end of this step, up to what the clutch can hold.
+			const float Ig = std::max(0.005f, spec_.gearboxInertia);
+			const float back = connected ? shaftTorque_ / G : 0.0f;   // the driveline, at the input shaft
+			const float drag = connected ? 0.0f : inputOmega_ * 0.01f; // gearbox oil
 			clutchTorque_ = 0.0f;
-			if (G != 0.0f && clutchCap > 0.0f) {
-				float shaft = 0.0f, shaftFree = 0.0f, give = 0.0f;
-				for (int i = 0; i < 4; ++i) {
-					const float s = patch[i].share;
-					if (s <= 0.0f) continue;
-					const float braking = std::fabs(wheels_[i].spinRate) > 0.5f ? -signf(wheels_[i].spinRate) * brake[i] : 0.0f;
-					shaft += s * wheels_[i].spinRate;
-					shaftFree += s * (torque[i] + braking) / inertia[i];
-					give += s * s / inertia[i];
-				}
-				const float slip = engineOmega_ - shaft * G;
-				const float want = (slip + h * (engineTorque / Ie - shaftFree * G)) / (h * (1.0f / Ie + G * G * eff * give));
+			if (clutchCap > 0.0f) {
+				const float slip = engineOmega_ - inputOmega_;
+				const float want = (slip + h * (engineTorque / Ie + (back + drag) / Ig)) / (h * (1.0f / Ie + 1.0f / Ig));
 				clutchTorque_ = std::clamp(want, -clutchCap, clutchCap);
 				tele_.clutchWork += std::fabs(clutchTorque_ * slip) * h;
 			}
 			engineOmega_ = std::max(0.0f, engineOmega_ + (engineTorque - clutchTorque_) / Ie * h);
+			inputOmega_ += (clutchTorque_ - back - drag) / Ig * h;
 
 			for (int i = 0; i < 4; ++i) {
 				Wheel& w = wheels_[i];
 				Patch& c = patch[i];
-				const float drive = clutchTorque_ * G * eff * c.share;
+				const float drive = shaftTorque_ * eff * c.share;
 				float stopping = brake[i];
 				// Traction control brakes away what a spinning tyre can't use.
 				if (tcsEnabled && w.contact && drive * (w.spinRate * R - c.vLong) > 0.0f) {
@@ -630,7 +667,7 @@ namespace rally {
 				w.spinRate = omega;
 			}
 		}
-		tele_.driveForce = clutchTorque_ * G * eff / R;
+		tele_.driveForce = shaftTorque_ * eff / R;
 
 		// Pass 4: put the tyre forces on the car.
 		float frontSlip = 0, rearSlip = 0;

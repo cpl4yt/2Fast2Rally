@@ -12,7 +12,7 @@ namespace rally {
 	// bought new or used, refitted and bolted back up (loose bolts work
 	// themselves out on the stage; a wheel with no nuts comes off).
 
-	enum class PartCat { Engine, Drivetrain, Brakes, Suspension, Wheels, Steering, Body, Count };
+	enum class PartCat { Engine, Cylinders, Electrics, Wiring, Drivetrain, Brakes, Suspension, Wheels, Steering, Body, Count };
 	const char* partCatName(PartCat c);
 
 	struct PartDef {
@@ -25,9 +25,18 @@ namespace rally {
 		std::string info;                // what it does / what failing looks like
 		bool turboOnly = false;
 		int wheel = -1;                  // 0 FL, 1 FR, 2 RL, 3 RR for per-wheel parts
+		int cyl = -1;                    // 0.. for the parts each cylinder has
+		bool wire = false;               // part of the loom: can be repaired
 	};
 	const std::vector<PartDef>& partDefs();
 	int partIndex(const std::string& id);
+
+	// What each cylinder is made of. A car only has the first CarSpec::cylinders.
+	enum CylPart { CylPlug, CylCoil, CylInjector, CylValves, CylPiston, CylRod, CylPartCount };
+	constexpr int kMaxCylinders = 8;
+	int cylPartIndex(int cylinder, int part);   // into partDefs()
+
+	enum WireFault { FaultNone, FaultBroken, FaultCorroded, FaultLoose, FaultShort };
 
 	struct PartState {
 		bool installed = true;
@@ -37,6 +46,8 @@ namespace rally {
 		float spareCondition = 0.0f;
 		float seen = -1.0f;              // condition when last inspected (-1 never)
 		int seenAt = 0;                  // stage counter when inspected
+		int fault = FaultNone, spareFault = FaultNone;   // wires only
+		float cut = 0.0f;                // s a loose connection stays open (runtime)
 	};
 
 	struct Fluids {
@@ -56,6 +67,7 @@ namespace rally {
 		float odometer = 0;              // km
 		int stages = 0;
 		float engineTemp = 20.0f;        // runtime, °C
+		std::vector<std::string> codes;  // fault codes the engine computer is holding
 		void resetNew(const CarSpec& spec);
 		PartState& part(const std::string& id) { return parts[partIndex(id)]; }
 		const PartState& part(const std::string& id) const { return parts[partIndex(id)]; }

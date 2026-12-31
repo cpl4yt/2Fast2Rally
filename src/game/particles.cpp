@@ -220,6 +220,19 @@ namespace rally {
 		spawn(p);
 	}
 
+	void Particles::emitExhaust(const CarVisual& v, const CarSpec& spec, pe::Color color, float amount, float dt, int quality) {
+		if (quality <= 0 || amount <= 0.0f) return;
+		if (frand() >= amount * (quality > 1 ? 28.0f : 12.0f) * dt) return;
+		Particle p{};
+		p.pos = v.position + v.rotation * pe::Vec3{ 0.35f + (frand() - 0.5f) * 0.1f, -0.15f, -spec.halfExtents.z };
+		p.vel = v.velocity * 0.5f + pe::Vec3{ (frand() - 0.5f) * 0.5f, 0.4f + frand() * 0.5f, (frand() - 0.5f) * 0.5f };
+		p.color = color;
+		p.size = 0.15f; p.growth = 1.3f;
+		p.maxLife = p.life = 0.8f + frand() * 0.8f;
+		p.drag = 1.4f; p.gravity = -0.5f;
+		spawn(p);
+	}
+
 	void Particles::emitConfetti(pe::Vec3 pos, pe::Vec3 vel, int count) {
 		static const pe::Color colors[] = { { 255, 176, 0, 255 }, { 235, 70, 60, 255 }, { 90, 210, 120, 255 }, { 80, 150, 255, 255 }, { 250, 250, 250, 255 }, { 230, 90, 200, 255 } };
 		for (int k = 0; k < count; ++k) {

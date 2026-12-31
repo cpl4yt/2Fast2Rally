@@ -33,6 +33,8 @@ namespace rally::synth {
 		float ambienceGain = 0.0f;
 		float crowd = 0.0f;       // already scaled by the effects volume
 		bool engineOn = true;
+		unsigned deadCylinders = 0; // bitmask: not firing
+		float knock = 0.0f;       // 0..1 a failing big-end bearing
 		bool interior = false;    // muffle when in-car
 	};
 

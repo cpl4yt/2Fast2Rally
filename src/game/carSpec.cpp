@@ -52,6 +52,11 @@ namespace rally {
 				c.drivetrain = dt == "RWD" ? Drivetrain::RWD : dt == "FWD" ? Drivetrain::FWD : Drivetrain::AWD;
 				get(j, "frontTorqueShare", c.frontTorqueShare);
 				get(j, "mass", c.mass);
+				auto diff = [&](const char* key, Diff& d) {
+					if (j.contains(key)) d = { j[key][0].get<float>(), j[key][1].get<float>() };
+				};
+				diff("diffFront", c.diffFront); diff("diffRear", c.diffRear); diff("diffCentre", c.diffCentre);
+				get(j, "gearboxInertia", c.gearboxInertia); get(j, "shaftStiffness", c.shaftStiffness); get(j, "shaftDamping", c.shaftDamping);
 				if (j.contains("halfExtents")) {
 					auto& h = j["halfExtents"];
 					c.halfExtents = { h[0].get<float>(), h[1].get<float>(), h[2].get<float>() };

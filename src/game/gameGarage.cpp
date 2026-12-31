@@ -2,6 +2,7 @@
 // you know about its condition, and the tools to fix it - unbolt, remove,
 // buy new or used, refit, bolt it back up, top up the fluids, then go rally.
 #include "game/game.h"
+#include "game/diagnostics.h"
 #include "core/app.h"
 #include "core/ui.h"
 #include "core/anim.h"
@@ -29,6 +30,7 @@ namespace rally {
 		// Kenney model for a part lying on the floor.
 		GM modelFor(const PartDef& d) {
 			if (d.cat == PartCat::Wheels) return GTire;
+			if (d.cyl >= 0 || d.cat == PartCat::Electrics || d.cat == PartCat::Wiring) return GPlateSmall;
 			if (d.id.rfind("door", 0) == 0) return GDoor;
 			if (d.id.find("bumper") != std::string::npos) return GBumper;
 			if (d.id == "bonnet" || d.id == "windscreen") return GPlate;
@@ -331,11 +333,11 @@ namespace rally {
 		ui::text(money(garageMoney_), W - 40 * s, y, (paying ? 53 : 48) * s, paying && garageMoney_ > career_.money ? ui::kBad : ui::kGood, ui::Right, true);
 		y += 100 * s;
 
-		const char* tabs[] = { "Parts", "Fluids", "Rally", "Cars" };
-		float tw = (w - 3 * g) / 4;
-		for (int i = 0; i < 4; ++i) {
+		const char* tabs[] = { "Parts", "Fluids", "Rally", "Cars", "Diagnose" };
+		float tw = (w - 4 * g) / 5;
+		for (int i = 0; i < 5; ++i) {
 			pe::Rect r = { x + i * (tw + g), y, tw, h };
-			if (ui::button(r, tabs[i])) { garageTab_ = i; garageSel_ = -1; }
+			if (ui::button(r, tabs[i])) { garageTab_ = i; garageSel_ = -1; garageReport_.clear(); }
 			if (garageTab_ == i) pe::ui::canvas().rect(shapes::pixels(r.x, (r.y + r.height - 4 * s), r.width, (4 * s)), ui::kAccent);
 		}
 		y += h + 14 * s;
@@ -360,9 +362,16 @@ namespace rally {
 			for (int c = 0; c < (int)PartCat::Count; ++c) cats.push_back(partCatName((PartCat)c));
 			if (ui::choice({ x, y, w, h }, "Category", garageCat_, cats)) garageSel_ = -1;
 			y += h + g * 2;
+			if (garageCat_ == (int)PartCat::Cylinders) {
+				std::vector<std::string> numbers;
+				for (int i = 0; i < std::min(spec.cylinders, kMaxCylinders); ++i) numbers.push_back(std::to_string(i + 1));
+				garageCyl_ = std::clamp(garageCyl_, 0, (int)numbers.size() - 1);
+				if (ui::choice({ x, y, w, h }, "Cylinder", garageCyl_, numbers)) garageSel_ = -1;
+				y += h + g * 2;
+			}
 			for (size_t i = 0; i < defs.size(); ++i) {
 				const PartDef& d = defs[i];
-				if ((int)d.cat != garageCat_ || (d.turboOnly && !spec.turbo)) continue;
+				if ((int)d.cat != garageCat_ || (d.turboOnly && !spec.turbo) || (d.cyl >= 0 && d.cyl != garageCyl_)) continue;
 				const PartState& p = cc.parts[i];
 				std::string label = d.name;
 				pe::Rect r = { x, y, w, h };
@@ -392,7 +401,7 @@ namespace rally {
 			if (garageSel_ >= 0) {
 				const PartDef& d = defs[garageSel_];
 				PartState& p = cc.parts[garageSel_];
-				pe::Rect pr = { W - 640 * s, H - 440 * s, 600 * s, 400 * s };
+				pe::Rect pr = { W - 640 * s, H - 540 * s, 600 * s, 500 * s };
 				ui::panel(pr, ui::kBg);
 				float py = pr.y + 16 * s, px = pr.x + 20 * s, pw = pr.width - 40 * s;
 				ui::text(d.name, px, py, 30 * s, ui::kAccent, ui::Left, true); py += 44 * s;
@@ -417,6 +426,10 @@ namespace rally {
 					if (p.seen >= 0) std::snprintf(b, sizeof b, "Condition: %d%%%s", (int)std::round(p.seen * 100), career_.stageCounter > p.seenAt ? " (checked before the last stage)" : "");
 					else std::snprintf(b, sizeof b, "Condition: unknown - inspect it");
 					ui::text(b, px, py, 21 * s, p.seen >= 0 ? condColor(p.seen) : ui::kText); py += 28 * s;
+					if (d.wire && p.seen >= 0 && p.seenAt == career_.stageCounter && p.fault != FaultNone) {
+						static const char* kFaults[] = { "", "broken", "corroded", "loose connector", "shorting to earth" };
+						if (p.fault == FaultCorroded || p.fault == FaultLoose) ui::text(std::string("Found: ") + kFaults[std::clamp(p.fault, 0, 4)], px, py, 21 * s, ui::kBad); py += 28 * s;
+					}
 					if (d.bolts > 0) {
 						std::snprintf(b, sizeof b, "Bolts: %d of %d tight", p.boltsTight, d.bolts);
 						ui::text(b, px, py, 21 * s, p.boltsTight < d.bolts ? ui::kBad : ui::kGood); py += 28 * s;
@@ -428,9 +441,15 @@ namespace rally {
 					ui::text(b, px, py, 21 * s, condColor(p.spareCondition)); py += 28 * s;
 				}
 
+				// What the tools say about it.
+				const std::string meter = meterReading(cc, garageSel_);
+				if (d.id.rfind("plug_", 0) == 0 && p.installed && p.seen >= 0 && p.seenAt == career_.stageCounter) {
+					ui::text("Looks: " + plugLooks(cc, d.cyl), px, py, 21 * s, ui::kText); py += 28 * s;
+				}
+
 				// Actions.
 				float bw = (pw - 2 * g) / 3, bh = 42 * s;
-				float by = pr.y + pr.height - 2 * bh - 26 * s;
+				float by = pr.y + pr.height - 3 * bh - 32 * s;   // up to three rows of actions
 				int col = 0;
 				auto act = [&](const std::string& label, bool enabled) {
 					pe::Rect r = { px + (col % 3) * (bw + g), by + (col / 3) * (bh + g), bw, bh };
@@ -438,7 +457,12 @@ namespace rally {
 					return ui::button(r, label, enabled);
 				};
 				std::string why;
-				if (act("Inspect", true)) { career_.inspect(cc, garageSel_); sound("clank"); }
+				if (act("Inspect", true)) {
+					std::string hidden;
+					if (canSee(cc, garageSel_, &hidden)) { career_.inspect(cc, garageSel_); sound("clank"); }
+					else garageMessage(hidden, false);
+				}
+				if (!meter.empty() && act("Meter", true)) { garageMessage(d.name + ":  " + meter, true); sound("clank"); }
 				if (p.installed && d.bolts > 0) {
 					if (act(p.boltsTight < d.bolts ? "Tighten all" : "Loosen all", true)) {
 						garageBolt_ = p.boltsTight < d.bolts ? 1 : -1; garageBoltAll_ = true; garageBoltTimer_ = 0;
@@ -455,8 +479,11 @@ namespace rally {
 				}
 				if (act("Buy new " + money(d.price), career_.money >= d.price)) { if (career_.buy(cc, garageSel_, false)) { sound("coins"); careerSave(); garageMessage(d.name + " bought - it's on the bench.", true); } }
 				float used = std::round(d.price * 0.45f);
-				if (act("Buy used " + money(used), career_.money >= used)) { if (career_.buy(cc, garageSel_, true)) { sound("coins"); careerSave(); garageMessage("Used " + d.name + " on the bench - inspect it.", true); } }
+				if (!d.wire && act("Buy used " + money(used), career_.money >= used)) { if (career_.buy(cc, garageSel_, true)) { sound("coins"); careerSave(); garageMessage("Used " + d.name + " on the bench - inspect it.", true); } }
 				if (p.spare && act("Scrap spare", true)) { career_.scrapSpare(cc, garageSel_); sound("clank"); careerSave(); }
+				if (d.wire && p.installed && act("Repair $15", career_.money >= 15)) {
+					if (career_.repair(cc, garageSel_)) { sound("clank"); careerSave(); }
+				}
 				if (d.cat == PartCat::Body && p.installed && act("Beat out dents $30", career_.money >= 30 && p.condition < 0.8f)) {
 					if (career_.repair(cc, garageSel_)) { sound("hammer"); careerSave(); }
 				}
@@ -535,6 +562,20 @@ namespace rally {
 			for (size_t k = 0; k < warn.size() && k < 10; ++k) { ui::text("- " + warn[k], x + 10 * s, y, 19 * s, ui::kAccent); y += 24 * s; }
 			if (warn.size() > 10) ui::text("...and " + std::to_string(warn.size() - 10) + " more", x + 10 * s, y, 19 * s, ui::kTextDim);
 		}
+		else if (garageTab_ == 4) {
+			// --- Diagnose ---
+			ui::text("Work out what's wrong before you buy anything.", x, y, 21 * s, ui::kTextDim); y += 34 * s;
+			if (ui::button({ x, y, w, h }, "Read fault codes")) { garageReport_ = readCodes(cc, spec); sound("clank"); }
+			y += h + g;
+			if (ui::button({ x, y, w, h }, "Clear fault codes", !cc.codes.empty())) { cc.codes.clear(); garageReport_ = { "Codes cleared." }; careerSave(); }
+			y += h + g;
+			if (ui::button({ x, y, w, h }, "Compression test")) { garageReport_ = compressionTest(cc, spec); sound("clank"); }
+			y += h + g;
+			if (ui::button({ x, y, w, h }, "Take out and read the plugs")) { garageReport_ = readPlugs(cc, spec); sound("drill"); }
+			y += h + 16 * s;
+			for (size_t k = 0; k < garageReport_.size() && k < 14; ++k) { ui::text(garageReport_[k], x + 10 * s, y, 21 * s, ui::kText); y += 26 * s; }
+			if (garageReport_.size() > 14) ui::text("...and " + std::to_string(garageReport_.size() - 14) + " more", x + 10 * s, y, 19 * s, ui::kTextDim);
+		}
 		else {
 			// --- Cars ---
 			ui::text("Your cars and the classifieds.", x, y, 21 * s, ui::kTextDim); y += 34 * s;
@@ -551,7 +592,9 @@ namespace rally {
 						career_.money -= price;
 						CarCondition c;
 						c.resetNew(cs);
-						for (auto& p : c.parts) if (p.installed) p.condition = 0.6f + 0.35f * randomInt(0, 100) / 100.0f;
+						// Fuses and wires are good or faulty, not part worn.
+						for (size_t i = 0; i < c.parts.size(); ++i)
+							if (c.parts[i].installed && !partDefs()[i].wire && partDefs()[i].id.rfind("fuse", 0) != 0) c.parts[i].condition = 0.6f + 0.35f * randomInt(0, 100) / 100.0f;
 						c.odometer = (float)randomInt(20000, 120000);
 						career_.cars.push_back(c);
 						career_.current = (int)career_.cars.size() - 1;

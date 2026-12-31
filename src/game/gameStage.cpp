@@ -1,4 +1,5 @@
 #include "game/game.h"
+#include "game/diagnostics.h"
 #include "core/app.h"
 #include "core/input.h"
 #include "core/ui.h"
@@ -319,6 +320,12 @@ namespace rally {
 			if (driver) { if (run_.backfireSeq != seenBackfire_) { backfire = true; } }
 			particles_.emitForCar(dv, cars_[carIndex_], dt, cfg.particleQuality, backfire, world_.env().wetness);
 			particles_.emitEngineSmoke(dv, cars_[carIndex_], dt, cfg.particleQuality);
+			if (careerMode_ && career_.car() && run_.role == Role::Driver && car_.engineRunning()) {
+				const CarCondition& cc = *career_.car();
+				const int n = cars_[carIndex_].cylinders;
+				particles_.emitExhaust(dv, cars_[carIndex_], pe::Color{ 120, 135, 175, 130 }, blueSmoke(cc, n), dt, cfg.particleQuality);
+				particles_.emitExhaust(dv, cars_[carIndex_], pe::Color{ 35, 32, 30, 150 }, blackSmoke(cc, n), dt, cfg.particleQuality);
+			}
 			updateEffects(dt);
 			if (arcadeMode_) arcadeFrame(dt);
 			particles_.update(dt);
@@ -466,7 +473,7 @@ namespace rally {
 				if (says("Puncture")) synth::playEffect("puncture");
 				else if (says("fell off")) synth::playEffect("part_fall");
 				else if (says("Timing belt")) synth::playEffect("belt_snap");
-				else if (says("seized")) synth::playEffect("engine_seize");
+				else if (says("seized") || says("threw a rod")) synth::playEffect("engine_seize");
 			}
 		}
 
@@ -1072,6 +1079,10 @@ namespace rally {
 		for (float s : stage_.spectatorS) nearest = std::min(nearest, std::fabs(s - run_.progress));
 		const float near = std::clamp(1.0f - nearest / 140.0f, 0.0f, 1.0f);
 		if (!sfx_.hasLoop("crowd")) p.crowd = near * near * cfg.effectsVolume * 0.7f;
+		if (localCar && careerMode_ && career_.car()) {
+			p.deadCylinders = car_.silentCylinders();
+			p.knock = std::max(0.0f, knockLevel(*career_.car(), cars_[carIndex_].cylinders));
+		}
 		synth::setParams(p);
 
 		// --- One-off noises the car makes: heard from what changed since last frame ---

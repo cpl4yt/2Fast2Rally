@@ -418,7 +418,7 @@ namespace rally {
 				career_.inspect(cc, partIndex("pads_fl"));
 				cc.part("wheel_fl").boltsTight = 0;
 				career_.remove(cc, partIndex("wheel_fl"));
-				career_.inspect(cc, partIndex("spark_plugs"));
+				career_.inspect(cc, partIndex("plug_1"));
 				cc.part("front_bumper").boltsTight = 2;
 				career_.buy(cc, partIndex("door_l"), true);
 				openScreen(Screen::Garage);
@@ -434,7 +434,7 @@ namespace rally {
 				if (step == 3) garageTab_ = 2;
 				if (step == 4) garageTab_ = 3;
 			}
-			if (step == 0 && garageSel_ < 0) { garageCat_ = (int)PartCat::Engine; garageSel_ = partIndex("spark_plugs"); }
+			if (step == 0 && garageSel_ < 0) { garageCat_ = (int)PartCat::Cylinders; garageSel_ = partIndex("plug_1"); }
 			if (step >= 5) quit();
 		}
 	}

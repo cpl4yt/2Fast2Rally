@@ -206,6 +206,8 @@ namespace rally::synth {
 			cur.engineVolume = target.engineVolume;
 			cur.effectsVolume = target.effectsVolume;
 			cur.engineOn = target.engineOn;
+			cur.deadCylinders = target.deadCylinders;
+			cur.knock = target.knock;
 			cur.interior = target.interior;
 		}
 
@@ -383,7 +385,7 @@ namespace rally::synth {
 
 			for (unsigned i = 0; i < frames; ++i) {
 				float sample = 0.0f;
-				const EngineSynth::Input in{ cur.rpm, cur.idleRpm, cur.redline, cur.cylinders, cur.throttle, cur.boost, speed };
+				const EngineSynth::Input in{ cur.rpm, cur.idleRpm, cur.redline, cur.cylinders, cur.throttle, cur.boost, speed, cur.deadCylinders, cur.knock };
 				if (onSet) {
 					float eOn = playPair(*onSet, pOn, posOn);
 					float e;

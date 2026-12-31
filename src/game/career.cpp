@@ -1,4 +1,6 @@
 #include "game/career.h"
+#include "game/wiring.h"
+#include "game/diagnostics.h"
 #include "core/log.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -20,16 +22,65 @@ namespace rally {
 			// --- Engine bay ---
 			add("battery", "Battery", PartCat::Engine, 2, 95, {}, { 0.5f, 0.35f, 1.5f }, "Starts the car. Flat or missing: the engine won't crank after a stall.");
 			add("alternator", "Alternator", PartCat::Engine, 3, 160, {}, { -0.4f, 0.3f, 1.55f }, "Charges the battery while the engine runs. A dead one drains the battery.");
-			add("spark_plugs", "Spark plugs (set)", PartCat::Engine, 4, 40, {}, { 0.0f, 0.45f, 1.35f }, "Worn plugs misfire and cost power. No plugs, no start.");
 			add("air_filter", "Air filter", PartCat::Engine, 2, 25, {}, { 0.3f, 0.5f, 1.25f }, "Clogs up on dusty gravel. A dirty filter chokes the engine; none lets grit wear it out.");
 			add("radiator", "Radiator", PartCat::Engine, 4, 190, { "front_bumper" }, { 0.0f, 0.2f, 1.95f }, "Keeps the engine cool. Holed in frontal hits: it leaks coolant and the engine overheats.");
 			add("timing_belt", "Timing belt", PartCat::Engine, 4, 85, { "alternator" }, { -0.45f, 0.25f, 1.35f }, "Wears with distance. If it snaps the engine dies on the spot and bends valves.");
-			add("cylinder_head", "Cylinder head", PartCat::Engine, 10, 650, { "spark_plugs", "timing_belt" }, { 0.0f, 0.45f, 1.35f }, "Cracks if the engine is cooked. Comes off to reach the head gasket and internals.");
+			add("cylinder_head", "Cylinder head", PartCat::Engine, 10, 650, { "plug_1", "plug_2", "plug_3", "plug_4", "plug_5", "plug_6", "plug_7", "plug_8", "timing_belt" }, { 0.0f, 0.45f, 1.35f }, "Cracks if the engine is cooked. Comes off to reach the valves, pistons and rods.");
 			add("head_gasket", "Head gasket", PartCat::Engine, 0, 45, { "cylinder_head" }, { 0.0f, 0.38f, 1.35f }, "Blows when the engine overheats: burns coolant, ruins the oil, loses power.");
-			add("engine_block", "Engine internals", PartCat::Engine, 0, 1400, { "cylinder_head" }, { 0.0f, 0.15f, 1.35f }, "Pistons and bearings. Wear with revs, die without oil or when cooked. Rebuild kit replaces them.");
+			add("engine_block", "Block & crankshaft", PartCat::Engine, 0, 1400, { "cylinder_head" }, { 0.0f, 0.15f, 1.35f }, "Crank and main bearings. Wear with revs, die without oil or when cooked. A thrown rod goes through it.");
 			PartDef& tb = d[add("turbo", "Turbocharger", PartCat::Engine, 6, 900, { "exhaust" }, { 0.45f, 0.2f, 1.2f }, "Wears with boost. A tired turbo loses most of the punch.")];
 			tb.turboOnly = true;
 			add("exhaust", "Exhaust", PartCat::Engine, 4, 260, {}, { 0.2f, -0.3f, -1.6f }, "Hangs low: rocks and rear hits knock it about.");
+			// --- Per cylinder, in CylPart order ---
+			for (int i = 0; i < kMaxCylinders; ++i) {
+				const std::string n = std::to_string(i + 1);
+				const pe::Vec3 at = { 0.0f, 0.4f, 1.1f + i * 0.07f };
+				auto cyl = [&](const std::string& id, const std::string& name, int bolts, float price, std::vector<std::string> blockers, const std::string& info) {
+					d[add(id + "_" + n, name + " " + n, PartCat::Cylinders, bolts, price, blockers, at, info)].cyl = i;
+				};
+				cyl("plug", "Spark plug", 1, 12, { "coil_" + n }, "Fouls with oil and wears with revs: that cylinder misfires. Loose, it misfires too.");
+				cyl("coil", "Ignition coil", 1, 55, {}, "Dislikes heat. A weak one stumbles; a dead one leaves its cylinder dead.");
+				cyl("injector", "Injector", 2, 90, {}, "Clogs, faster on a near-empty tank. Running lean under load burns the piston.");
+				cyl("valves", "Valves", 0, 60, { "cylinder_head" }, "Bend when the belt snaps or the engine is over-revved. Bent valves lose compression.");
+				cyl("piston", "Piston", 0, 110, { "cylinder_head" }, "Holed by a lean mixture or overheating: no compression, and it burns oil.");
+				cyl("rod", "Rod & bearing", 2, 95, { "cylinder_head", "piston_" + n }, "Knocks when the bearing goes. Low oil, over-revving or loose bolts and it comes through the block.");
+			}
+			// --- Electrics ---
+			auto electric = [&](const char* id, const char* name, float price, pe::Vec3 at, const char* info) {
+				add(id, name, PartCat::Electrics, 0, price, {}, at, info);
+			};
+			const pe::Vec3 box = { 0.55f, 0.4f, 1.2f };
+			electric("fuse_main", "Main fuse", 6, box, "Everything runs through it.");
+			electric("fuse_ecu", "ECU fuse", 4, box, "Feeds the engine computer.");
+			electric("fuse_ign", "Ignition fuse", 4, box, "Feeds every coil.");
+			electric("fuse_inj", "Injector fuse", 4, box, "Feeds every injector.");
+			electric("fuse_pump", "Fuel pump fuse", 4, box, "Feeds the fuel pump.");
+			electric("fuse_lights", "Lights fuse", 4, box, "Feeds both headlights.");
+			electric("relay_ign", "Ignition relay", 18, box, "Switches the engine's power. A tired one drops out over bumps.");
+			electric("relay_pump", "Fuel pump relay", 18, box, "Switches the pump. A tired one drops out over bumps.");
+			electric("ecu", "Engine computer (ECU)", 420, { -0.4f, 0.3f, 0.7f }, "Fires the coils and injectors.");
+			electric("crank_sensor", "Crank sensor", 45, { 0.3f, 0.05f, 1.45f }, "Tells the ECU where the engine is. Without it there's no spark. Hates heat.");
+			electric("fuel_pump", "Fuel pump", 140, { -0.3f, -0.1f, -1.3f }, "A weak one starves the engine.");
+			// --- Wiring: one entry per wire and its connectors ---
+			auto wire = [&](const std::string& id, const std::string& name, PartCat cat, int bolts, float price, pe::Vec3 at, const std::string& info) {
+				const int i = add(id, name, cat, bolts, price, {}, at, info);
+				d[i].wire = true;
+				return i;
+			};
+			wire("wire_earth", "Earth strap", PartCat::Wiring, 1, 15, { 0.45f, 0.1f, 1.55f }, "The way back to the battery. A bad one causes odd faults all over the car.");
+			wire("wire_main", "Main feed", PartCat::Wiring, 0, 20, { 0.5f, 0.3f, 1.35f }, "Battery to fuse box.");
+			wire("wire_ecu", "ECU wiring", PartCat::Wiring, 0, 30, { -0.4f, 0.3f, 0.8f }, "Power to the engine computer.");
+			wire("wire_crank", "Crank sensor wiring", PartCat::Wiring, 0, 12, { 0.3f, 0.05f, 1.4f }, "Runs low on the engine, in the heat.");
+			wire("wire_pump", "Fuel pump wiring", PartCat::Wiring, 0, 18, { -0.2f, -0.25f, -0.9f }, "Runs under the floor to the tank.");
+			wire("wire_charge", "Charge wire", PartCat::Wiring, 0, 12, { -0.4f, 0.3f, 1.5f }, "Alternator to battery. Broken: running on the battery alone.");
+			wire("wire_light_l", "Headlight wiring left", PartCat::Wiring, 0, 10, { 0.55f, 0.1f, 1.95f }, "Right behind the bumper.");
+			wire("wire_light_r", "Headlight wiring right", PartCat::Wiring, 0, 10, { -0.55f, 0.1f, 1.95f }, "Right behind the bumper.");
+			for (int i = 0; i < kMaxCylinders; ++i) {
+				const std::string n = std::to_string(i + 1);
+				const pe::Vec3 at = { 0.15f, 0.45f, 1.1f + i * 0.07f };
+				d[wire("wire_coil_" + n, "Coil wire " + n, PartCat::Cylinders, 0, 8, at, "Connector to the coil.")].cyl = i;
+				d[wire("wire_inj_" + n, "Injector wire " + n, PartCat::Cylinders, 0, 8, at, "Connector to the injector.")].cyl = i;
+			}
 			// --- Drivetrain ---
 			add("driveshafts", "Driveshafts", PartCat::Drivetrain, 4, 280, {}, { 0.0f, -0.2f, 0.0f }, "Snap on hard landings with the throttle pinned. Broken: no drive.");
 			add("gearbox", "Gearbox", PartCat::Drivetrain, 8, 1100, { "driveshafts" }, { 0.0f, 0.0f, 0.7f }, "Grinding gears chews it up. A worn box jumps out of gear under load.");
@@ -68,9 +119,17 @@ namespace rally {
 		float rnd() { rngState = rngState * 1664525u + 1013904223u; return (rngState >> 8) / float(1 << 24); }
 	}
 
+	int cylPartIndex(int cylinder, int part) {
+		static const int first = partIndex("plug_1");
+		return first + cylinder * CylPartCount + part;
+	}
+
 	const char* partCatName(PartCat c) {
 		switch (c) {
 		case PartCat::Engine: return "Engine";
+		case PartCat::Cylinders: return "Cylinders";
+		case PartCat::Electrics: return "Electrics";
+		case PartCat::Wiring: return "Wiring";
 		case PartCat::Drivetrain: return "Drivetrain";
 		case PartCat::Brakes: return "Brakes";
 		case PartCat::Suspension: return "Suspension";
@@ -98,11 +157,12 @@ namespace rally {
 		parts.assign(partDefs().size(), PartState{});
 		for (size_t i = 0; i < parts.size(); ++i) {
 			parts[i].boltsTight = partDefs()[i].bolts;
-			if (partDefs()[i].turboOnly && !spec.turbo) { parts[i].installed = false; parts[i].condition = 0; }
+			if ((partDefs()[i].turboOnly && !spec.turbo) || partDefs()[i].cyl >= spec.cylinders) { parts[i].installed = false; parts[i].condition = 0; }
 		}
 		fluids = Fluids{};
 		for (float& t : toe) t = 0;
 		odometer = 0; stages = 0; engineTemp = 20.0f;
+		codes.clear();
 	}
 
 	float CarCondition::health(const std::string& id) const {
@@ -131,7 +191,8 @@ namespace rally {
 		CarCondition c;
 		c.resetNew(specs[std::clamp(carIndex, 0, (int)specs.size() - 1)]);
 		// A used car: everything a bit tired, so there's work from day one.
-		for (size_t i = 0; i < c.parts.size(); ++i) if (c.parts[i].installed) c.parts[i].condition = 0.55f + 0.4f * rnd();
+		for (size_t i = 0; i < c.parts.size(); ++i)
+			if (c.parts[i].installed && !partDefs()[i].wire && partDefs()[i].id.rfind("fuse", 0) != 0) c.parts[i].condition = 0.55f + 0.4f * rnd();
 		c.fluids.oilQuality = 0.5f;
 		c.fluids.oil = 3.3f;
 		c.odometer = 60000.0f + 90000.0f * rnd();
@@ -175,7 +236,6 @@ namespace rally {
 			if (oilFrac < 0.15f) block += 0.01f * dt;            // running dry
 			block += t.limiterTime * 0.002f;
 			wear("engine_block", block);
-			wear("spark_plugs", km / 260.0f * (0.5f + rpmN));
 			wear("air_filter", km / 90.0f * (rough ? 2.0f : 0.5f));
 			wear("timing_belt", km / 400.0f);
 			if (spec.turbo) wear("turbo", km / 450.0f * (0.3f + v.boost()));
@@ -206,17 +266,83 @@ namespace rally {
 				msgs.push_back("The engine has seized!");
 			}
 		}
+		// --- Cylinders ---
+		const int cylinders = std::clamp(spec.cylinders, 1, kMaxCylinders);
+		if (engineOn) {
+			static float knockT = 0;
+			knockT -= dt;
+			const float overRev = rpm / spec.redline;
+			for (int i = 0; i < cylinders; ++i) {
+				auto part = [&](int k) -> PartState& { return c.parts[cylPartIndex(i, k)]; };
+				auto use = [&](int k, float amount) {
+					PartState& p = part(k);
+					if (p.installed) p.condition = clamp01(p.condition - amount);
+				};
+				// No two wear quite alike, so they don't all give up at once.
+				const float luck = 0.6f + 0.8f * std::fmod((i + 1) * 0.618f + (float)c.carId.size() * 0.137f, 1.0f);
+				const bool pistonHoled = part(CylPiston).installed && part(CylPiston).condition < 0.4f;
+				const bool hadPiston = part(CylPiston).condition > 0.0f, hadValves = part(CylValves).condition > 0.05f;
+
+				// Plugs, coils and injectors.
+				use(CylPlug, km / 260.0f * (0.5f + rpmN) * luck * (pistonHoled ? 4.0f : 1.0f));
+				use(CylCoil, km / 1500.0f * luck + std::max(0.0f, c.engineTemp - 105.0f) * 0.00004f * luck * dt);
+				use(CylInjector, km / 1800.0f * luck * (f.fuel < 6.0f ? 4.0f : 1.0f));
+
+				// A starved injector runs lean, and lean burns pistons.
+				const float injector = part(CylInjector).condition;
+				if (part(CylInjector).installed && injector < 0.35f && injector > 0.02f) use(CylPiston, (0.35f - injector) * 0.012f * thr * rpmN * dt);
+				use(CylPiston, rpmN * rpmN * 0.000003f * luck * dt + std::max(0.0f, c.engineTemp - 115.0f) * 0.00015f * luck * dt);
+				if (pistonHoled) f.oil = std::max(0.0f, f.oil - 0.0006f * dt);
+
+				// Over-revving floats the valves into the pistons.
+				if (overRev > 1.08f) use(CylValves, (overRev - 1.08f) * 3.0f * luck * dt);
+
+				// The big-end bearing lives on oil.
+				PartState& rod = part(CylRod);
+				float bearing = rpmN * rpmN * 0.000004f * (1.0f + 10.0f * (1.0f - lube)) * dt;
+				if (oilFrac < 0.15f) bearing += 0.012f * dt;
+				bearing += t.limiterTime * 0.001f;
+				if (overRev > 1.02f) bearing += (overRev - 1.02f) * 0.8f * dt;
+				bearing += std::max(0, 2 - rod.boltsTight) * 0.02f * rpmN * dt;
+				use(CylRod, bearing * luck);
+
+				if (hadPiston && part(CylPiston).condition <= 0.0f) msgs.push_back("Lost power - smoke from the exhaust");
+				if (hadValves && part(CylValves).condition <= 0.05f) msgs.push_back("Something clattered in the engine");
+				if (rod.installed && rod.condition < 0.3f && knockT <= 0.0f) { msgs.push_back("The engine is knocking"); knockT = 12.0f; }
+
+				// And then it lets go: through the side of the block, oil and all.
+				if (rod.installed && c.part("engine_block").condition > 0.0f
+					&& (rod.condition <= 0.0f || (rod.condition < 0.15f && rnd() < (0.15f - rod.condition) * 0.5f * rpmN * dt))) {
+					rod.condition = 0.0f;
+					part(CylPiston).condition = 0.0f;
+					use(CylValves, 0.6f);
+					wear("cylinder_head", 0.2f);
+					P("engine_block").condition = 0.0f;
+					f.oil = 0.0f;
+					msgs.push_back("The engine threw a rod!");
+					history.push_back("Threw a rod on a stage.");
+				}
+			}
+		}
 		// --- Timing belt snap ---
 		if (engineOn && P("timing_belt").installed && P("timing_belt").condition <= 0.0f) {
 			P("timing_belt").installed = false;
-			wear("cylinder_head", 0.5f);
-			wear("engine_block", 0.25f);
+			// The pistons meet whichever valves were left open.
+			wear("cylinder_head", 0.2f);
+			for (int i = 0; i < cylinders; ++i) {
+				PartState& valves = c.parts[cylPartIndex(i, CylValves)];
+				if (valves.installed) valves.condition = clamp01(valves.condition - rnd() * 1.4f);
+			}
 			msgs.push_back("Timing belt snapped!");
 		}
 		// --- Electrics ---
 		{
 			float alt = c.health("alternator");
-			if (engineOn && alt > 0.15f) f.battery = clamp01(f.battery + 0.004f * dt * alt);
+			const int cyls = std::clamp(spec.cylinders, 1, kMaxCylinders);
+			stressWiring(c, cyls, dt, km, std::min(1.0f, speed / 25.0f) * (rough ? 1.5f : 0.6f), running, msgs);
+			const Electrics e = solveWiring(c, cyls);
+			if (running) logCodes(c, spec, e);
+			if (engineOn && alt > 0.15f && !e.charge.dead()) f.battery = clamp01(f.battery + 0.004f * dt * alt);
 			else f.battery = clamp01(f.battery - 0.0004f * dt);
 			wear("alternator", km / 900.0f);
 			wear("battery", km / 2000.0f);
@@ -255,6 +381,8 @@ namespace rally {
 				if (p.installed && partDefs()[i].bolts > 0 && p.boltsTight > 0 && rnd() < chance) --p.boltsTight;
 			};
 			if (sev > 0.0f) {
+				// L is the change of velocity, so the hit was on the other side.
+				knockWiring(c, std::clamp(spec.cylinders, 1, kMaxCylinders), { -L.x, 0.0f, -L.z }, sev);
 				if (L.z < -2.5f) {        // pushed back: hit something head-on
 					PartState& bump = P("front_bumper");
 					float through = bump.installed ? std::max(0.0f, sev - bump.condition * 0.12f) : sev;
@@ -294,6 +422,7 @@ namespace rally {
 				float land = (std::fabs(L.y) - 8.0f) * 0.02f;
 				for (int w = 0; w < 4; ++w) wear(("strut_" + std::string(kWheelTag[w])).c_str(), land);
 				if (thr > 0.6f) wear("driveshafts", land * 1.5f);
+				knockWiring(c, std::clamp(spec.cylinders, 1, kMaxCylinders), {}, land);
 				wear("exhaust", land * 0.5f);
 				for (const auto& def : partDefs()) if (def.bolts > 0) loosen(def.id.c_str(), land * 0.15f);
 			}
@@ -305,7 +434,7 @@ namespace rally {
 			const auto& defs = partDefs();
 			for (size_t i = 0; i < defs.size(); ++i) {
 				PartState& p = c.parts[i];
-				if (!p.installed || defs[i].bolts == 0) continue;
+				if (!p.installed || defs[i].bolts == 0 || defs[i].cyl >= 0 || defs[i].wire) continue;
 				if (p.boltsTight < defs[i].bolts && rnd() < 0.05f * shake * dt * (1.0f - (float)p.boltsTight / defs[i].bolts) * 6.0f) {
 					if (p.boltsTight > 0) --p.boltsTight;
 					else {
@@ -357,19 +486,43 @@ namespace rally {
 		auto in = [&](const char* id) { return c.part(id).installed; };
 
 		bool engineParts = in("cylinder_head") && in("head_gasket") && in("engine_block") && in("timing_belt");
+
+		// Each cylinder's share of the work. Cars are saved by id, so the spec has the count.
+		m.cylinders = std::clamp(spec.cylinders, 1, kMaxCylinders);
+		float best = 0.0f;
+		const Electrics e = solveWiring(c, m.cylinders);
+		for (int i = 0; i < m.cylinders; ++i) {
+			auto part = [&](int k) -> const PartState& { return c.parts[cylPartIndex(i, k)]; };
+			auto good = [&](int k) { return part(k).installed ? part(k).condition : 0.0f; };
+			if (!part(CylPiston).installed || !part(CylRod).installed) engineParts = false;   // can't turn it over like that
+			const float plug = good(CylPlug), coil = good(CylCoil), injector = good(CylInjector);
+			const float piston = good(CylPiston), valves = good(CylValves);
+			const bool fires = plug > 0.02f && coil > 0.02f && injector > 0.02f && piston > 0.02f && valves > 0.05f;
+			m.cylPower[i] = fires ? (0.35f + 0.65f * piston) * (0.35f + 0.65f * valves) * (0.75f + 0.25f * plug)
+				* (injector < 0.6f ? 0.6f + 0.4f * injector / 0.6f : 1.0f) : 0.0f;
+			float miss = std::max({ 0.0f, (0.5f - plug) * 0.8f, (0.35f - coil) * 2.0f, (0.25f - injector) * 1.5f });
+			if (part(CylPlug).installed && part(CylPlug).boltsTight < 1) miss = std::max(miss, 0.5f);
+			m.cylMisfire[i] = std::min(0.9f, miss);
+			const Feed &coilFeed = e.coil[i], &injectorFeed = e.injector[i];
+			if (coilFeed.open || injectorFeed.open) m.cylPower[i] = 0.0f;
+			else if (coilFeed.cut || injectorFeed.cut) m.cylMisfire[i] = 1.0f;
+			else m.cylMisfire[i] = std::max(m.cylMisfire[i], 0.7f - std::min(coilFeed.volts, injectorFeed.volts));
+			best = std::max(best, m.cylPower[i]);
+		}
 		float block = H("engine_block");
 		m.powerMul = (0.4f + 0.6f * block)
 			* (in("air_filter") ? 0.8f + 0.2f * H("air_filter") : 1.0f)
-			* (0.75f + 0.25f * H("spark_plugs"))
 			* (H("head_gasket") < 0.3f ? 0.8f : 1.0f)
 			* (0.85f + 0.15f * H("cylinder_head"))
 			* (c.engineTemp > 120.0f ? 0.7f : 1.0f);
 		if (spec.turbo) m.powerMul *= in("turbo") ? 0.55f + 0.45f * H("turbo") : 0.55f;
 		if (!in("exhaust")) m.powerMul *= 0.95f;
-		float plugs = H("spark_plugs");
-		m.misfire = plugs < 0.5f ? (0.5f - plugs) * 0.8f : 0.0f;
+		m.misfire = 0.0f;                    // all cylinders at once
 		if (f.fuel < 1.0f) m.misfire = std::max(m.misfire, 1.0f - f.fuel);   // fuel starvation
-		m.engineKill = !engineParts || block <= 0.01f || f.fuel <= 0.0f || !in("spark_plugs");
+		// The computer and the pump feed everything.
+		if (e.ecu.cut || e.pump.cut) m.misfire = 1.0f;
+		m.misfire = std::max({ m.misfire, 0.6f - e.ecu.volts, 0.75f - e.pump.volts, (0.3f - c.health("fuel_pump")) * 2.0f });
+		m.engineKill = !engineParts || block <= 0.01f || f.fuel <= 0.0f || best <= 0.0f || e.ecu.open || e.pump.open;
 		m.noIgnition = m.engineKill || !in("battery") || f.battery * H("battery") < 0.12f;
 
 		m.clutchMul = in("clutch") ? 0.4f + 0.6f * std::min(1.0f, H("clutch") * 1.6f) : 0.0f;
@@ -404,6 +557,8 @@ namespace rally {
 		uint8_t lights = 0;
 		if (H("headlight_l") < 0.3f) lights |= 1;
 		if (H("headlight_r") < 0.3f) lights |= 2;
+		for (int side = 0; side < 2; ++side)
+			if (e.lights[side].dead() || e.lights[side].volts < 0.3f) lights |= (uint8_t)(1 << side);
 		v.lightsBroken = lights | (v.lightsBroken & 4);
 	}
 
@@ -441,9 +596,12 @@ namespace rally {
 		if (p.spare) scrapSpare(c, part);         // only room for one on the bench
 		p.spare = true;
 		p.spareCondition = p.condition;
+		p.spareFault = p.fault;
+		p.fault = FaultNone;
+		p.cut = 0.0f;
 		p.installed = false;
 		p.boltsTight = 0;
-		p.seen = p.condition;                     // you can see it now it's off
+		p.seen = isElectronic(partDefs()[part]) || partDefs()[part].wire ? -1.0f : p.condition;   // you can see it now it's off
 		p.seenAt = stageCounter;
 	}
 
@@ -452,6 +610,7 @@ namespace rally {
 		if (!canFit(c, part, nullptr)) return;
 		p.installed = true;
 		p.condition = p.spareCondition;
+		p.fault = p.spareFault;
 		p.spare = false;
 		p.boltsTight = 0;                         // hand-tight: tighten them!
 		p.seen = p.condition;
@@ -467,6 +626,7 @@ namespace rally {
 		money -= price;
 		p.spare = true;
 		p.spareCondition = used ? 0.45f + 0.35f * rnd() : 1.0f;
+		p.spareFault = FaultNone;
 		return true;
 	}
 
@@ -480,6 +640,15 @@ namespace rally {
 	bool Career::repair(CarCondition& c, int part) {
 		const PartDef& d = partDefs()[part];
 		PartState& p = c.parts[part];
+		// Mending a wire: new terminals, clean, tape it up.
+		if (d.wire) {
+			if (!p.installed || money < 15.0f) return false;
+			money -= 15.0f;
+			p.fault = FaultNone;
+			p.condition = 1.0f;
+			p.seen = 1.0f; p.seenAt = stageCounter;
+			return true;
+		}
 		if (d.cat != PartCat::Body || d.id.rfind("headlight", 0) == 0 || d.id == "windscreen") return false;
 		if (!p.installed || p.condition >= 0.8f || money < 30.0f) return false;
 		money -= 30.0f;
@@ -490,7 +659,10 @@ namespace rally {
 
 	void Career::inspect(CarCondition& c, int part) {
 		PartState& p = c.parts[part];
+		if (!canSee(c, part, nullptr)) return;
 		p.seen = p.installed ? p.condition : p.spareCondition;
+		// A break inside the insulation doesn't show.
+		if (partDefs()[part].wire && (p.fault == FaultBroken || p.fault == FaultShort)) p.seen = 1.0f;
 		p.seenAt = stageCounter;
 	}
 
@@ -535,7 +707,7 @@ namespace rally {
 		const auto& defs = partDefs();
 		for (size_t i = 0; i < defs.size(); ++i) {
 			const PartState& p = c.parts[i];
-			if (defs[i].turboOnly && !spec.turbo) continue;
+			if ((defs[i].turboOnly && !spec.turbo) || defs[i].cyl >= spec.cylinders) continue;
 			if (!p.installed) w.push_back(defs[i].name + " is not fitted");
 			else if (defs[i].bolts > 0 && p.boltsTight < defs[i].bolts) w.push_back(defs[i].name + ": " + std::to_string(defs[i].bolts - p.boltsTight) + " loose bolt(s)");
 		}
@@ -558,14 +730,15 @@ namespace rally {
 		j["history"] = history;
 		for (const auto& c : cars) {
 			nlohmann::json cj;
-			cj["car"] = c.carId; cj["odometer"] = c.odometer; cj["stages"] = c.stages;
+			cj["car"] = c.carId; cj["odometer"] = c.odometer; cj["stages"] = c.stages; cj["codes"] = c.codes;
 			cj["toe"] = { c.toe[0], c.toe[1], c.toe[2], c.toe[3] };
 			cj["fluids"] = { {"oil", c.fluids.oil}, {"oilQuality", c.fluids.oilQuality}, {"coolant", c.fluids.coolant},
 				{"brakeFluid", c.fluids.brakeFluid}, {"fuel", c.fluids.fuel}, {"battery", c.fluids.battery} };
 			for (size_t i = 0; i < c.parts.size(); ++i) {
 				const PartState& p = c.parts[i];
 				cj["parts"][partDefs()[i].id] = { {"on", p.installed}, {"cond", p.condition}, {"bolts", p.boltsTight},
-					{"spare", p.spare}, {"spareCond", p.spareCondition}, {"seen", p.seen}, {"seenAt", p.seenAt} };
+					{"spare", p.spare}, {"spareCond", p.spareCondition}, {"seen", p.seen}, {"seenAt", p.seenAt},
+					{"fault", p.fault}, {"spareFault", p.spareFault} };
 			}
 			j["cars"].push_back(cj);
 		}
@@ -591,6 +764,7 @@ namespace rally {
 				CarCondition cc;
 				cc.resetNew(*it);
 				cc.odometer = cj.value("odometer", 0.0f); cc.stages = cj.value("stages", 0);
+				if (cj.contains("codes")) cc.codes = cj["codes"].get<std::vector<std::string>>();
 				if (cj.contains("toe")) for (int w = 0; w < 4; ++w) cc.toe[w] = cj["toe"][w];
 				if (cj.contains("fluids")) {
 					const auto& f = cj["fluids"];
@@ -606,6 +780,14 @@ namespace rally {
 						p.installed = pj.value("on", true); p.condition = pj.value("cond", 1.0f); p.boltsTight = pj.value("bolts", partDefs()[i].bolts);
 						p.spare = pj.value("spare", false); p.spareCondition = pj.value("spareCond", 0.0f);
 						p.seen = pj.value("seen", -1.0f); p.seenAt = pj.value("seenAt", 0);
+						p.fault = pj.value("fault", (int)FaultNone); p.spareFault = pj.value("spareFault", (int)FaultNone);
+					}
+					// Saves from before the engine came apart cylinder by cylinder.
+					if (!cj["parts"].contains("plug_1")) {
+						auto old = [&](const char* id) { return cj["parts"].contains(id) ? cj["parts"][id].value("cond", 1.0f) : 1.0f; };
+						const float was[CylPartCount] = { old("spark_plugs"), 0.85f, 0.85f, old("cylinder_head"), old("engine_block"), old("engine_block") };
+						for (int i = 0; i < std::min(it->cylinders, kMaxCylinders); ++i)
+							for (int k = 0; k < CylPartCount; ++k) cc.parts[cylPartIndex(i, k)].condition = was[k];
 					}
 				}
 				c.cars.push_back(cc);

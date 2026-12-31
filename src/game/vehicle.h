@@ -82,6 +82,9 @@ namespace rally {
 		float steerWobble = 0.0f;      // radians of shake (loose wheel / bearing)
 		float popOutChance = 0.0f;     // per second, a worn gearbox jumps to neutral
 		float misfire = 0.0f;          // 0..1 chance per firing interval of a stumble
+		int cylinders = 0;             // how many of the two below are in use (0: a healthy engine)
+		float cylPower[8]{};           // 0..1 of its share of the torque
+		float cylMisfire[8]{};         // 0..1 chance per firing interval that it doesn't fire
 		uint8_t wheelOff = 0;          // bitmask: wheels that have fallen off / aren't fitted
 		bool noDrive = false;          // clutch or gearbox missing
 		bool noIgnition = false;       // dead battery / no plugs / no fuel: can't (re)start
@@ -144,6 +147,12 @@ namespace rally {
 		bool engineRunning() const { return engineRunning_; }
 		float clutchEngagement() const { return clutchEngage_; }
 		float clutchPedal() const { return clutchPedal_; }
+		// Bitmask of cylinders not firing right now (for the sound).
+		uint8_t silentCylinders() const {
+			uint8_t mask = missing_;
+			for (int i = 0; i < mech.cylinders; ++i) if (mech.cylPower[i] <= 0.0f) mask |= (uint8_t)(1 << i);
+			return mask;
+		}
 		bool absEnabled = true;
 		bool tcsEnabled = true;
 		bool antiFlip = true;
@@ -197,8 +206,14 @@ namespace rally {
 		float clutchEngage_ = 1.0f;     // 0 open .. 1 closed
 		float clutchPedal_ = 0.0f;
 		float clutchTorque_ = 0.0f;     // Nm through the clutch, last step
+		float inputOmega_ = 0.0f;       // rad/s, gearbox input shaft
+		float shaftTwist_ = 0.0f;       // rad of wind-up in the driveshafts
+		float shaftTorque_ = 0.0f;      // Nm out of the gearbox, last step
+		float engagedRatio_ = 0.0f;     // total ratio the gearbox was in last tick
+		float blipOmega_ = 0.0f;        // revs an automatic downshift is reaching for
 		float grindCooldown_ = 0.0f;
 		float misfireTimer_ = 0.0f;
+		uint8_t missing_ = 0;           // bitmask: cylinders not firing this interval
 		unsigned rng_ = 0x2468ace1u;
 		float rand01() { rng_ = rng_ * 1664525u + 1013904223u; return (rng_ >> 8) / float(1 << 24); }
 	};

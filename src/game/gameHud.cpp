@@ -441,7 +441,7 @@ namespace rally {
 			lamp("OIL", cc.fluids.oil < 1.5f);
 			lamp("BATT", cc.fluids.battery < 0.25f || cc.health("alternator") < 0.15f);
 			lamp("BRAKE", cc.fluids.brakeFluid < 0.3f || cc.health("pads_fl") < 0.08f || cc.health("pads_fr") < 0.08f);
-			lamp("ENG", !car_.engineRunning() || cc.health("engine_block") < 0.25f);
+			lamp("ENG", !car_.engineRunning() || cc.health("engine_block") < 0.25f || !cc.codes.empty());
 		}
 
 		// --- Progress bar (left) ---

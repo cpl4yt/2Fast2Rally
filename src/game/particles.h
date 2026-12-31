@@ -29,6 +29,7 @@ namespace rally {
 		void emitDebris(pe::Vec3 pos, pe::Vec3 carVel, pe::Color paint, int count);      // flakes of bodywork and glass
 		void emitEngineSmoke(const CarVisual& v, const CarSpec& spec, float dt, int quality);   // from a stove-in nose
 		void emitLanding(pe::Vec3 pos, pe::Vec3 carVel, pe::Color dust, float strength);   // a ring of dust
+		void emitExhaust(const CarVisual& v, const CarSpec& spec, pe::Color color, float amount, float dt, int quality);   // a sick engine
 		void emitNitro(const CarVisual& v, const CarSpec& spec, float dt, int quality);   // flames while it burns
 		void emitSparkle(pe::Vec3 pos, pe::Vec3 carVel, pe::Color color, int count);      // a pickup bursts
 		void emitConfetti(pe::Vec3 pos, pe::Vec3 vel, int count);

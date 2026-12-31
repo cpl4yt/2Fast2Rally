@@ -7,6 +7,10 @@
 namespace rally {
 	enum class Drivetrain { AWD, RWD, FWD };
 
+	// A limited-slip differential: what it locks with no torque through it, and
+	// the share of the torque going through that adds to that. { 0, 0 } is open.
+	struct Diff { float preload = 70.0f, ramp = 0.35f; };
+
 	// Everything that defines how a car drives and looks. Loaded from
 	// res/data/cars.json so it can be tuned and hot-reloaded (F5) in-game.
 	struct CarSpec {
@@ -18,6 +22,7 @@ namespace rally {
 		std::string model = "";           // res/models/cars/<model>_body.glb etc; empty = procedural body
 		Drivetrain drivetrain = Drivetrain::AWD;
 		float frontTorqueShare = 0.45f;   // AWD only
+		Diff diffFront, diffRear, diffCentre; // "diffRear": [preload Nm, ramp] in the json
 
 		float mass = 1250.0f;
 		pe::Vec3 halfExtents = { 0.88f, 0.33f, 2.1f };  // physics box
@@ -59,6 +64,9 @@ namespace rally {
 		float engineInertia = 0.25f;      // kg m^2, flywheel + crank
 		float stallRpm = 420.0f;
 		float clutchTorqueScale = 1.6f;   // clutch capacity vs. peak engine torque
+		float gearboxInertia = 0.02f;     // kg m^2, clutch disc and gearbox input shaft
+		float shaftStiffness = 15000.0f;  // Nm per rad of driveshaft twist, at the wheels
+		float shaftDamping = 150.0f;      // Nm per rad/s
 
 		// Brakes / steering
 		float brakeForce = 11000.0f;      // total, N

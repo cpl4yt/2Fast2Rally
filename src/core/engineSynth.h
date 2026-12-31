@@ -20,6 +20,8 @@ namespace rally::synth {
 			float load = 0.0f;    // 0..1 throttle
 			float boost = 0.0f;   // 0..1 turbo spool
 			float speed = 0.0f;   // m/s, for the gearbox whine
+			unsigned dead = 0;    // bitmask of cylinders that aren't firing
+			float knock = 0.0f;   // 0..1 rod knock
 		};
 
 		// A bang in the exhaust (anti-lag, overrun, nitro).
@@ -62,7 +64,7 @@ namespace rally::synth {
 				float d = cycle_ - offset_[i] - late_[i];
 				if (d < 0.0f) d += 1.0f;
 				const float t = d / width;
-				if (t > 14.0f) { amp_[i] = next_[i]; late_[i] = nextLate_[i]; }   // picked up only while silent
+				if (t > 14.0f) { amp_[i] = next_[i] * ((in.dead >> i) & 1u ? 0.12f : 1.0f); late_[i] = nextLate_[i]; }   // picked up only while silent
 				if (t > 14.0f) continue;
 				const float e = std::exp(1.0f - t);
 				const float p = t * e * gain_[i] * amp_[i];
@@ -108,6 +110,13 @@ namespace rally::synth {
 			valves_.run(noise(), 3400.0f, 0.5f);
 			const float tick = 1.0f - frac(cycle_ * cylinders_ * 2.0f);
 			out += valves_.bp * tick * tick * tick * (0.030f + 0.018f * revs);
+
+			// A worn big end: a hard metal knock, twice a cycle.
+			const int half = cycle_ < 0.5f ? 0 : 1;
+			if (half != half_) { half_ = half; knockEnv_ = in.knock; }
+			knock_.run(noise() * knockEnv_, 1150.0f, 0.12f);
+			knockEnv_ *= 0.992f;
+			out += knock_.bp * 0.35f;
 
 			return out * (0.88f - 0.12f * load_ - 0.02f * revs) * (cylinders_ == 8 ? 0.8f : 1.0f);   // two pipes are louder
 		}
@@ -209,7 +218,9 @@ namespace rally::synth {
 		int delay_[2]{ 310, 352 };
 		float formant_ = 430.0f;
 		Pipe pipe_[2];
-		Svf muffler_, chest_, rumble_, bark_, intake_, valves_, air_;
+		Svf muffler_, chest_, rumble_, bark_, intake_, valves_, air_, knock_;
+		float knockEnv_ = 0;
+		int half_ = 0;
 		float rpm_ = 900.0f, load_ = 0, speed_ = 0, boost_ = 0;
 		float cycle_ = 0, limiter_ = 0, popEnv_ = 0, mean_ = 0;
 		float whine_ = 0, turboPhase_ = 0;

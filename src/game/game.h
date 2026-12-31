@@ -328,6 +328,7 @@ namespace rally {
 		bool garageBoltAll_ = false;
 		float garageBoltTimer_ = 0;
 		std::string garageMsg_;
+		std::vector<std::string> garageReport_;   // what the last workshop test said
 		bool garageMsgGood_ = true;
 		float garageMsgTimer_ = 0;
 		float garageJolt_ = 10, garageJoltSize_ = 0;   // since the car was last knocked about
@@ -477,6 +478,7 @@ namespace rally {
 		bool edgesConsumed_ = false;
 		float aiReverse_ = 0, aiSlowTimer_ = 0;
 		float ffbKick_ = 0, ffbNoise_ = 0;
+		int garageCyl_ = 0;           // the cylinder the garage is showing
 		int hTestState_ = 0, hTestTarget_ = 1, hTestShifts_ = 0, hTestStalls_ = 0;
 		float hTestTimer_ = 0;
 		uint16_t ffbSeenImpact_ = 0;

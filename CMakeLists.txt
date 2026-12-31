@@ -68,6 +68,8 @@ pe_add_game(2Fast2Rally
         src/game/gameArcade.cpp
         src/game/editor.cpp
         src/game/career.cpp
+        src/game/wiring.cpp
+        src/game/diagnostics.cpp
         src/game/gameGarage.cpp
 )
 target_include_directories(2Fast2Rally PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
